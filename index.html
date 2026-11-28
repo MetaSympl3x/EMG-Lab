@@ -1064,6 +1064,45 @@ body.light-theme .py-editor{background:#ffffff;color:#0f172a;border-color:#6d28d
 body.light-theme .py-out{background:#f8fafc;color:#14532d}
 body.light-theme .lsub-btn.on{background:#6d28d9;color:#ffffff;border-color:#6d28d9}
 
+
+/* === v3.14 HUD ACCORDIONS, SNAPSHOTS & 3D ISOSURFACE / FRESNEL OVERLAYS === */
+#hud h2.acc-hdr{
+  cursor:pointer;
+  user-select:none;
+  transition:color .14s ease, border-color .14s ease;
+}
+#hud h2.acc-hdr:hover{color:#fff;border-bottom-color:rgba(56,189,248,.45)}
+#hud h2.acc-hdr .acc-chev{
+  font-size:8px;
+  color:var(--mut);
+  margin-left:auto;
+  transition:transform .16s ease;
+}
+#hud h2.acc-hdr.collapsed .acc-chev{transform:rotate(-90deg)}
+.acc-body.collapsed{display:none!important}
+.hud-telemetry-bar{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:4px;
+  margin-top:2px;
+}
+.ht-pill{
+  padding:4px 6px;
+  border-radius:7px;
+  background:rgba(14,22,38,.72);
+  border:1px solid rgba(148,184,240,.14);
+  font-size:7.6px;
+  line-height:1.3;
+  color:var(--mut);
+}
+.ht-pill b{display:block;font-size:8.6px;color:var(--cyan);margin-top:1px}
+button.active-toggle{
+  border-color:var(--amber)!important;
+  color:var(--amber)!important;
+  background:rgba(251,191,36,.16)!important;
+  font-weight:700;
+}
+
 </style>
 </head>
 <body class="app-shell">
@@ -1638,10 +1677,22 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
         <div class="fp3-legend-row"><span class="fp3-dot fp3-neutral"></span><span>Neutral / other</span><span class="fp3-ring"></span><span>Tracked particle</span></div>
       </div>
       <div class="grid2">
+        <button type="button" id="btnFp3Follow" onclick="toggleFp3Follow()">Follow Tracked</button>
+        <button type="button" id="btnFp3Slice" onclick="toggleFp3Slice()">Mid-Plane Φ: Off</button>
         <button type="button" id="btnFp3Hodge" onclick="toggleFp3Hodge()">Show Hodge Sectors</button>
-        <button type="button" onclick="fp3HodgePulse()">Pulse Decomposition</button>
       </div>
-      <div style="font-size:8px;line-height:1.35;color:var(--mut);padding:3px 0">Cyan = exact/gradient · violet = coexact/circulation · amber = harmonic zero-mode · red = total field force · yellow = velocity. The decomposition is evaluated on the same live 3D field used by the particle integrator.</div>
+      <div class="grid3">
+        <button type="button" onclick="fp3HodgePulse()">Pulse Hodge</button>
+        <button type="button" onclick="exportFp3Snapshot()">Save State</button>
+        <button type="button" onclick="$('fp3ImportFile').click()">Load State</button>
+      </div>
+      <input type="file" id="fp3ImportFile" accept=".json" class="hidden" onchange="importFp3Snapshot(event)"/>
+      <div class="hud-telemetry-bar">
+        <div class="ht-pill">Kinetic E<b id="mFp3KinE">—</b></div>
+        <div class="ht-pill">Ang Mom |L|<b id="mFp3AngMom">—</b></div>
+        <div class="ht-pill">Hodge Err<b id="mFp3HodgeErr">—</b></div>
+      </div>
+      <div style="font-size:8px;line-height:1.35;color:var(--mut);padding:3px 0">Hotkeys: <b>P</b> Pause · <b>F</b> Follow · <b>M</b> Mid-Plane · <b>H</b> Hodge · <b>Shift+Click</b> Wavepacket.</div>
     </div>
 
     <h2>Shared 3D Dynamics</h2>
@@ -1654,10 +1705,10 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
     <h2>3D Post-Processing &amp; Bloom <button type="button" style="padding:2px 6px;font-size:7.4px" onclick="resetPostFX3D()">Reset</button></h2>
     <label class="chk-row"><input type="checkbox" id="chkBloom3D" checked onchange="updatePostFX3D()"/> Enable Unreal Bloom</label>
     <div class="grid2">
-      <div class="ctl"><label>Strength <output id="vBloomStr">0.08</output></label><input type="range" id="sBloomStr" min="0" max="150" value="8" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Radius <output id="vBloomRad">0.15</output></label><input type="range" id="sBloomRad" min="0" max="120" value="15" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Threshold <output id="vBloomThr">0.78</output></label><input type="range" id="sBloomThr" min="0" max="100" value="78" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Exposure <output id="vToneExp">1.00</output></label><input type="range" id="sToneExp" min="50" max="200" value="100" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Strength <output id="vBloomStr">0.24</output></label><input type="range" id="sBloomStr" min="0" max="150" value="24" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Radius <output id="vBloomRad">0.32</output></label><input type="range" id="sBloomRad" min="0" max="120" value="32" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Threshold <output id="vBloomThr">0.48</output></label><input type="range" id="sBloomThr" min="0" max="100" value="48" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Exposure <output id="vToneExp">1.06</output></label><input type="range" id="sToneExp" min="50" max="200" value="106" oninput="updatePostFX3D()"/></div>
     </div>
     <div class="metric"><span>Active 3D Regime</span><b class="c" id="m3State">Proton (p⁺)</b></div>
     <div class="metric"><span>Derived / DESY Output</span><b class="e" id="m3Mass">938.2517 MeV</b></div>
@@ -3298,12 +3349,12 @@ function init3D(){
   renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1)); renderer.setClearColor(0x03060d, 1);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.00;
+  renderer.toneMappingExposure = 1.06;
   stage3dEl.appendChild(renderer.domElement);
 
   composer = new THREE.EffectComposer(renderer);
   composer.addPass(new THREE.RenderPass(scene, camera));
-  window.bloomPass3D = new THREE.UnrealBloomPass(new THREE.Vector2(800, 600), 0.08, 0.15, 0.78);
+  window.bloomPass3D = new THREE.UnrealBloomPass(new THREE.Vector2(800, 600), 0.24, 0.32, 0.48);
   composer.addPass(window.bloomPass3D);
 
   // Subtle deep-space ambient starfield for 3D depth perception
@@ -3717,10 +3768,13 @@ const FP3_PDE_N = FP3_GRID * FP3_GRID * FP3_GRID;
 let fp3Preset = "waves", fp3Particles = [], fp3FieldPts = null, fp3FieldColors = null, fp3TrailLines = null, fp3TrailColors = null, fp3GradientLines = null, fp3FieldValues = null, fp3MathGroup = null, fp3GradArrow = null, fp3ForceArrow = null, fp3VelArrow = null, fp3HodgeExactLines = null, fp3HodgeCoexactLines = null, fp3HodgeHarmonicLines = null, fp3HodgeExactArrow = null, fp3HodgeCoexactArrow = null, fp3HodgeHarmonicArrow = null, fp3HodgeVisible = false, fp3HodgePulseAt = 0;
 let fp3InstMesh = null, fp3ParticlePts = null, fp3ParticlePos = null, fp3ParticleColors = null, fp3TrackRing = null, fp3Paused = false, fp3ShockAmp = 0, fp3ShockR = 0, fp3SimTime = 0;
 let fp3HodgeDisc = null, fp3HodgeCache = null, fp3HodgeLastT = -1, fp3HodgeNextUpdate = 0, fp3SimAccum = 0, fp3Frame = 0, fp3EMGStates = [], fp3EMGTable = null;
-let fp3TopoShellA=null, fp3TopoShellB=null, fp3TopoRing=null, fp3TopoQuarks=null, fp3TopoCore=null;
+let fp3TopoShellA=null, fp3TopoShellB=null, fp3TopoRing=null, fp3TopoQuarks=null, fp3TopoCore=null, fp3ShaderUniforms={ uTime: { value: 0 } };
+let fp3SliceMesh=null, fp3SliceTex=null, fp3SliceCanvas=null, fp3SliceCtx=null, fp3SliceVisible=false;
+let fp3FollowTracked=false;
 let fp3PdeU = new Float32Array(FP3_PDE_N), fp3PdeV = new Float32Array(FP3_PDE_N), fp3PdeNext = new Float32Array(FP3_PDE_N);
 const fp3Hist = { labels: [], energy: [], speed: [], exact: [], coexact: [], harmonic: [] };
 const _fp3Col = new THREE.Color(), _fp3TmpCol = new THREE.Color(), _fp3Obj = new THREE.Object3D();
+const _fp3CamGoal = new THREE.Vector3(), _fp3CamDelta = new THREE.Vector3();
 const _fp3QuarkCols = [new THREE.Color(0xf43f5e), new THREE.Color(0x4ade80), new THREE.Color(0x38bdf8)];
 function fp3Mode(){ return $("sFp3Mode")?.value || "agent"; }
 function fp3Num(){ return +( $("sFp3Count")?.value || FP3_PARTICLE_DEFAULT ); }
@@ -3731,6 +3785,20 @@ function fp3Source(){ return +( $("sFp3Source")?.value || .8 ); }
 function fp3WriteColor(v, arr, idx){ const q=Math.max(0,Math.min(1,.5+.42*Math.tanh(v))); _fp3Col.setHSL(.55-.48*q,.82,.48+.10*q); arr[idx]=_fp3Col.r; arr[idx+1]=_fp3Col.g; arr[idx+2]=_fp3Col.b; }
 function fp3ParticleHex(mode, qx){ return mode==="probe"?0x38bdf8:mode==="source"?0xfbbf24:(qx>0?0xf43f5e:qx<0?0xa78bfa:0x2dd4bf); }
 function toggleFp3Pause(){ fp3Paused=!fp3Paused; const b=$("btnFp3Pause"); if(b) b.textContent=fp3Paused?"Resume":"Pause"; }
+function toggleFp3Follow(){
+  fp3FollowTracked = !fp3FollowTracked;
+  const b = $("btnFp3Follow");
+  if(b){ b.classList.toggle("active-toggle", fp3FollowTracked); b.textContent = fp3FollowTracked ? "Following: On" : "Follow Tracked"; }
+  if(!fp3FollowTracked && inited3D){ camGoalLook.set(0, 0, 0); camTrans = true; }
+  toast(fp3FollowTracked ? "Camera locked to Tracked Particle" : "Camera returned to origin");
+}
+function toggleFp3Slice(){
+  fp3SliceVisible = !fp3SliceVisible;
+  if(fp3SliceMesh) fp3SliceMesh.visible = fp3SliceVisible;
+  const b = $("btnFp3Slice");
+  if(b){ b.classList.toggle("active-toggle", fp3SliceVisible); b.textContent = fp3SliceVisible ? "Mid-Plane Φ: On" : "Mid-Plane Φ: Off"; }
+  if(fp3SliceVisible) fp3UpdateSliceHeatmap(fp3SimTime);
+}
 function fp3GridIdx(ix, iy, iz){ return (iz * FP3_GRID + iy) * FP3_GRID + ix; }
 function fp3SamplePde(x, y, z){
   const gx = Math.max(0, Math.min(FP3_GRID - 1.0001, (x + 3.0) * (FP3_GRID - 1) / 6.0));
@@ -3818,6 +3886,93 @@ function fp3InjectWavepacket(x, y, z, amp = 2.2){
   logEvent(`Injected 3D wavepacket at (${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}).`, "info");
   toast(`⚡ Wavepacket @ (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)})`);
 }
+function fp3UpdateSliceHeatmap(t){
+  if(!fp3SliceVisible || !fp3SliceCtx || !fp3SliceTex) return;
+  const S = 32, img = fp3SliceCtx.createImageData(S, S), data = img.data;
+  for(let iy=0; iy<S; iy++){
+    const z = -3.0 + 6.0 * iy / (S - 1);
+    for(let ix=0; ix<S; ix++){
+      const x = -3.0 + 6.0 * ix / (S - 1);
+      const v = fp3EMGPotential(x, 0, z, t, fp3SamplePde(x, 0, z));
+      const q = Math.max(0, Math.min(1, 0.5 + 0.45 * Math.tanh(v)));
+      _fp3Col.setHSL(0.56 - 0.50 * q, 0.85, 0.46 + 0.12 * q);
+      const o = (iy * S + ix) * 4;
+      data[o] = Math.round(_fp3Col.r * 255);
+      data[o+1] = Math.round(_fp3Col.g * 255);
+      data[o+2] = Math.round(_fp3Col.b * 255);
+      data[o+3] = 115;
+    }
+  }
+  fp3SliceCtx.putImageData(img, 0, 0);
+  fp3SliceTex.needsUpdate = true;
+}
+function exportFp3Snapshot(){
+  const snap = {
+    schema: "emg-fp3-snapshot-v1",
+    timestamp: new Date().toISOString(),
+    simTime: fp3SimTime,
+    preset: fp3Preset,
+    controls: {
+      mode: fp3Mode(),
+      count: fp3Num(),
+      field: fp3Strength(),
+      couple: fp3Couple(),
+      interact: fp3Interact(),
+      source: fp3Source(),
+      track: +($("sFp3Track")?.value || 0)
+    },
+    particles: fp3Particles.map(p => ({ x:p.x, y:p.y, z:p.z, vx:p.vx, vy:p.vy, vz:p.vz, ax:p.ax||0, ay:p.ay||0, az:p.az||0, q:p.q, mass:p.mass, hex:p.hex, trail:p.trail })),
+    pdeU: Array.from(fp3PdeU),
+    pdeV: Array.from(fp3PdeV)
+  };
+  const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `emg-fp3-state-${fp3Preset}-${fp3Particles.length}p.json`;
+  a.click();
+  logEvent(`Exported 3D Field↔Particle snapshot (${fp3Particles.length} particles).`, "ok");
+  toast("Saved 3D Snapshot JSON");
+}
+function importFp3Snapshot(ev){
+  const file = ev?.target?.files?.[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const snap = JSON.parse(String(e.target?.result || "{}"));
+      if(!Array.isArray(snap.particles) || !snap.particles.length) throw new Error("Invalid snapshot file");
+      if(snap.preset) fp3Preset = snap.preset;
+      const c = snap.controls || {};
+      if(c.mode && $("sFp3Mode")) $("sFp3Mode").value = c.mode;
+      if(c.count && $("sFp3Count")) $("sFp3Count").value = String(Math.min(FP3_MAX_PARTICLES, c.count));
+      if(c.field !== undefined && $("sFp3Field")) $("sFp3Field").value = String(c.field);
+      if(c.couple !== undefined && $("sFp3Couple")) $("sFp3Couple").value = String(c.couple);
+      if(c.interact !== undefined && $("sFp3Interact")) $("sFp3Interact").value = String(c.interact);
+      if(c.source !== undefined && $("sFp3Source")) $("sFp3Source").value = String(c.source);
+      if(c.track !== undefined && $("sFp3Track")) $("sFp3Track").value = String(c.track);
+      const n = Math.min(FP3_MAX_PARTICLES, snap.particles.length);
+      fp3EMGStates = Array.from({length:n}, (_,i) => fp3EMGState(i));
+      fp3Particles = snap.particles.slice(0, n).map(p => ({
+        x:+p.x||0, y:+p.y||0, z:+p.z||0, vx:+p.vx||0, vy:+p.vy||0, vz:+p.vz||0,
+        ax:+p.ax||0, ay:+p.ay||0, az:+p.az||0, q:+p.q||1, mass:+p.mass||1,
+        hex:p.hex||0x38bdf8, trail:Array.isArray(p.trail)&&p.trail.length?p.trail:[[+p.x||0,+p.y||0,+p.z||0]]
+      }));
+      fp3SimTime = +snap.simTime || 0;
+      if(Array.isArray(snap.pdeU) && snap.pdeU.length === FP3_PDE_N) fp3PdeU.set(snap.pdeU);
+      if(Array.isArray(snap.pdeV) && snap.pdeV.length === FP3_PDE_N) fp3PdeV.set(snap.pdeV);
+      fp3HodgeNextUpdate = 0;
+      updateFieldParticle3DControls();
+      stepFieldParticle3D(0.001);
+      logEvent(`Loaded 3D Field↔Particle snapshot (${n} particles, preset=${fp3Preset}).`, "ok");
+      toast(`Loaded ${n} particles (${fp3Preset})`);
+    } catch(err){
+      logEvent("Snapshot load failed: " + err.message, "err");
+      toast("Invalid snapshot JSON");
+    }
+    ev.target.value = "";
+  };
+  reader.readAsText(file);
+}
 function fp3InitChart(){
   if(mode3D !== "f") return;
   renderChart3D("line", {
@@ -3847,6 +4002,7 @@ function fp3PushChartSample(t, energyRms, meanSpeed){
   }
 }
 function fp3SyncGlyphs(n, t, trackIdx){
+  fp3ShaderUniforms.uTime.value = t;
   if(!fp3TopoShellA||!fp3TopoShellB||!fp3TopoRing||!fp3TopoCore||!fp3TopoQuarks) return;
   const mats=[fp3TopoShellA,fp3TopoShellB,fp3TopoRing,fp3TopoCore];
   mats.forEach(m=>{ m.count=n; });
@@ -3881,9 +4037,51 @@ function initFieldParticle3D(){
     const x=-3.0+6*ix/(FP3_GRID-1), y=-2.45+4.9*iy/(FP3_GRID-1), z=-3.0+6*iz/(FP3_GRID-1); pos[k*3]=x;pos[k*3+1]=y;pos[k*3+2]=z; col[k*3]=.2;col[k*3+1]=.6;col[k*3+2]=1;k++;
   }
   const geo=new THREE.BufferGeometry(); geo.setAttribute("position",new THREE.BufferAttribute(pos,3)); fp3FieldColors=new THREE.BufferAttribute(col,3); geo.setAttribute("color",fp3FieldColors);
-  fp3FieldPts=new THREE.Points(geo,new THREE.PointsMaterial({size:.052,vertexColors:true,transparent:true,opacity:.22,depthWrite:false}));
+  const fieldPtsMat = new THREE.ShaderMaterial({
+    uniforms: fp3ShaderUniforms,
+    transparent: true, depthWrite: false,
+    vertexShader: `
+      attribute vec3 color;
+      varying vec3 vColor;
+      varying float vDepth;
+      void main(){
+        vColor = color;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vDepth = -mvPos.z;
+        gl_PointSize = clamp(24.0 / max(1.0, -mvPos.z), 2.0, 9.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vDepth;
+      void main(){
+        vec2 uv = gl_PointCoord - vec2(0.5);
+        float d = length(uv);
+        if(d > 0.5) discard;
+        float core = exp(-d * d * 14.0);
+        float alpha = (0.14 + 0.34 * core) * smoothstep(18.0, 2.5, vDepth);
+        gl_FragColor = vec4(vColor * (0.85 + 0.55 * core), alpha);
+      }
+    `
+  });
+  fp3FieldPts=new THREE.Points(geo, fieldPtsMat);
   gFieldParticle.add(fp3FieldPts);
   fp3FieldValues=new Float32Array(n);
+
+  // Toggleable 2D Mid-Plane (y=0) Potential Heatmap Slice
+  fp3SliceCanvas = document.createElement("canvas");
+  fp3SliceCanvas.width = 32; fp3SliceCanvas.height = 32;
+  fp3SliceCtx = fp3SliceCanvas.getContext("2d");
+  fp3SliceTex = new THREE.CanvasTexture(fp3SliceCanvas);
+  fp3SliceMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.0, 6.0),
+    new THREE.MeshBasicMaterial({ map: fp3SliceTex, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+  );
+  fp3SliceMesh.rotation.x = -Math.PI * 0.5;
+  fp3SliceMesh.visible = false;
+  gFieldParticle.add(fp3SliceMesh);
+
   const maxTrailFloats=FP3_MAX_PARTICLES*(FP3_TRAIL_LEN-1)*6;
   const tGeo=new THREE.BufferGeometry(); tGeo.setAttribute("position",new THREE.BufferAttribute(new Float32Array(maxTrailFloats),3));
   fp3TrailColors=new THREE.BufferAttribute(new Float32Array(maxTrailFloats),3); tGeo.setAttribute("color",fp3TrailColors);
@@ -3894,12 +4092,103 @@ function initFieldParticle3D(){
   fp3InstMesh=new THREE.InstancedMesh(new THREE.SphereGeometry(.08,12,8),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:1,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending}),FP3_MAX_PARTICLES);
   fp3InstMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); fp3InstMesh.frustumCulled=false; fp3InstMesh.renderOrder=30; fp3InstMesh.visible=false; gFieldParticle.add(fp3InstMesh);
 
-  const topoShellMatA=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.55,depthWrite:false,depthTest:false});
-  const topoShellMatB=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.28,depthWrite:false,depthTest:false});
-  const topoRingMat=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.30,depthWrite:false,depthTest:false});
-  const topoCoreMat=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.85,depthWrite:false,depthTest:false});
-  const topoQuarkMat=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.85,depthWrite:false,depthTest:false});
-  fp3TopoShellA=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.10,1),topoShellMatA,FP3_MAX_PARTICLES);
+  // Upgraded instanced GLSL shaders for topological shells, phase rings, and glowing cores
+  const instancedBaseVert = `
+    varying vec3 vNormalV;
+    varying vec3 vViewDir;
+    varying vec3 vInstCol;
+    varying vec3 vLocalPos;
+    void main(){
+      vLocalPos = position;
+      #ifdef USE_INSTANCING_COLOR
+        vInstCol = instanceColor;
+      #else
+        vInstCol = vec3(0.22, 0.74, 0.97);
+      #endif
+      vec4 mvPos = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+        mvPos = instanceMatrix * mvPos;
+      #endif
+      mvPos = modelViewMatrix * mvPos;
+      vViewDir = normalize(-mvPos.xyz);
+      vec3 n = normal;
+      #ifdef USE_INSTANCING
+        n = mat3(instanceMatrix) * n;
+      #endif
+      vNormalV = normalize(normalMatrix * n);
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `;
+  const fresnelShellMat = new THREE.ShaderMaterial({
+    uniforms: fp3ShaderUniforms,
+    transparent: true, depthWrite: false, depthTest: false, wireframe: true,
+    vertexShader: instancedBaseVert,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vInstCol;
+      varying vec3 vLocalPos;
+      void main(){
+        float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+        float fres = pow(1.0 - ndv, 1.8);
+        float shimmer = 0.88 + 0.18 * sin(uTime * 3.2 + vLocalPos.y * 18.0 + vLocalPos.x * 12.0);
+        vec3 col = mix(vInstCol, vec3(1.0), 0.25 * fres) * (0.75 + 0.75 * fres) * shimmer;
+        gl_FragColor = vec4(col, 0.34 + 0.52 * fres);
+      }
+    `
+  });
+  const topoShellMatB = new THREE.ShaderMaterial({
+    uniforms: fp3ShaderUniforms,
+    transparent: true, depthWrite: false, depthTest: false, wireframe: true,
+    vertexShader: instancedBaseVert,
+    fragmentShader: `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vInstCol;
+      void main(){
+        float fres = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 2.1);
+        gl_FragColor = vec4(vInstCol * (0.65 + 0.55 * fres), 0.14 + 0.30 * fres);
+      }
+    `
+  });
+  const topoRingMat = new THREE.ShaderMaterial({
+    uniforms: fp3ShaderUniforms,
+    transparent: true, depthWrite: false, depthTest: false,
+    vertexShader: instancedBaseVert,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vInstCol;
+      varying vec3 vLocalPos;
+      void main(){
+        float ang = atan(vLocalPos.y, vLocalPos.x);
+        float wave = 0.5 + 0.5 * sin(ang * 3.0 - uTime * 4.5);
+        float fres = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 1.4);
+        vec3 col = mix(vInstCol, vec3(1.0), 0.35 * wave) * (0.70 + 0.85 * wave + 0.35 * fres);
+        gl_FragColor = vec4(col, 0.28 + 0.44 * wave);
+      }
+    `
+  });
+  const topoCoreMat = new THREE.ShaderMaterial({
+    uniforms: fp3ShaderUniforms,
+    transparent: true, depthWrite: false, depthTest: false,
+    vertexShader: instancedBaseVert,
+    fragmentShader: `
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      varying vec3 vInstCol;
+      void main(){
+        float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
+        float hot = pow(ndv, 1.8);
+        vec3 col = mix(vInstCol * 1.15, vec3(1.0), 0.65 * hot);
+        gl_FragColor = vec4(col, 0.72 + 0.28 * hot);
+      }
+    `
+  });
+  const topoQuarkMat = topoCoreMat.clone();
+  fp3TopoShellA=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.10,1),fresnelShellMat,FP3_MAX_PARTICLES);
   fp3TopoShellB=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.15,1),topoShellMatB,FP3_MAX_PARTICLES);
   fp3TopoRing=new THREE.InstancedMesh(new THREE.TorusGeometry(.11,.009,6,20),topoRingMat,FP3_MAX_PARTICLES);
   fp3TopoCore=new THREE.InstancedMesh(new THREE.SphereGeometry(.040,8,6),topoCoreMat,FP3_MAX_PARTICLES);
@@ -4043,7 +4332,7 @@ function stepFieldParticle3D(dt){
   }
 
   // Velocity Verlet Step 2: evaluate forces at x(t+dt) (analytic + 3D PDE wake + Hodge) & complete half-kick
-  let energy=0, speed=0;
+  let energy=0, speed=0, kinEnergy=0, lxTot=0, lyTot=0, lzTot=0;
   for(let i=0;i<n;i++){
     const p=fp3Particles[i], emg=fp3EMGStates[i]||fp3EMGState(i);
     const g0=fp3EMGGradient(p.x,p.y,p.z,t);
@@ -4081,6 +4370,10 @@ function stepFieldParticle3D(dt){
     p.math={phi:phiNow,grad:g,exactAcc:{x:exactAx,y:exactAy,z:exactAz},coexactAcc:{x:coexactAx,y:coexactAy,z:coexactAz},harmonicAcc:{x:harmonicAx,y:harmonicAy,z:harmonicAz},fieldAcc:{x:fieldAx,y:fieldAy,z:fieldAz},topoAcc:{x:topoAx,y:topoAy,z:topoAz},pairAcc:{x:pairX[i],y:pairY[i],z:pairZ[i]},dampAcc:{x:dampAx,y:dampAy,z:dampAz},totalAcc:{x:ax,y:ay,z:az},charge,massScale,mev:emg.mev,P:emg.P,Q:emg.Q,k:emg.k,kap:emg.kap};
     p.trail.push([p.x,p.y,p.z]); if(p.trail.length>FP3_TRAIL_LEN) p.trail.shift();
     energy+=phiNow*phiNow; speed+=Math.min(2.8,spd);
+    kinEnergy+=0.5*massScale*(p.vx*p.vx+p.vy*p.vy+p.vz*p.vz);
+    lxTot+=massScale*(p.y*p.vz-p.z*p.vy);
+    lyTot+=massScale*(p.z*p.vx-p.x*p.vz);
+    lzTot+=massScale*(p.x*p.vy-p.y*p.vx);
   }
   const positions=fp3FieldPts.geometry.attributes.position.array, colors=fp3FieldColors.array; let k=0;
   for(let iz=0;iz<FP3_GRID;iz++)for(let iy=0;iy<FP3_GRID;iy++)for(let ix=0;ix<FP3_GRID;ix++){
@@ -4088,6 +4381,7 @@ function stepFieldParticle3D(dt){
     const v=fp3EMGPotential(x,y,z,t,fp3PdeU[k]);fp3FieldValues[k]=v;fp3WriteColor(v,colors,k*3);k++;
   }
   fp3FieldColors.needsUpdate=true;
+  if(fp3Frame%3===0) fp3UpdateSliceHeatmap(t);
   updateFieldParticle3DMathOverlay(t);
   const tp=fp3TrailLines.geometry.attributes.position.array, tc=fp3TrailColors.array; let ti=0;
   for(let i=0;i<n;i++){
@@ -4102,6 +4396,9 @@ function stepFieldParticle3D(dt){
   if(fp3Frame%4===0){ const gp=fp3GradientLines.geometry.attributes.position.array;let gi=0;for(let iz=0;iz<5;iz++)for(let iy=0;iy<5;iy++)for(let ix=0;ix<5;ix++){const x=-2.7+5.4*ix/4,y=-2.2+4.4*iy/4,z=-2.7+5.4*iz/4,g0=fp3EMGGradient(x,y,z,t),gpde=fp3PdeGradient(x,y,z),gx=g0.x+gpde.x,gy=g0.y+gpde.y,gz=g0.z+gpde.z,L=.22/(Math.hypot(gx,gy,gz)+.8);gp[gi++]=x;gp[gi++]=y;gp[gi++]=z;gp[gi++]=x+gx*L;gp[gi++]=y+gy*L;gp[gi++]=z+gz*L;}fp3GradientLines.geometry.attributes.position.needsUpdate=true; }
   const energyRms=Math.sqrt(energy/Math.max(1,n)), meanSpeed=speed/Math.max(1,n);
   $("mFp3Energy").textContent=energyRms.toFixed(3); $("mFp3Speed").textContent=meanSpeed.toFixed(3);
+  if($("mFp3KinE")) $("mFp3KinE").textContent=(kinEnergy/Math.max(1,n)).toFixed(3);
+  if($("mFp3AngMom")) $("mFp3AngMom").textContent=Math.hypot(lxTot,lyTot,lzTot).toFixed(2);
+  if($("mFp3HodgeErr")) $("mFp3HodgeErr").textContent=(fp3HodgeCache?.reconstructionError??0).toExponential(1);
   if(fp3Frame%6===0) fp3PushChartSample(t, energyRms, meanSpeed);
   const trackIdx=Math.max(0,Math.min(n-1,+($("sFp3Track")?.value||0)));
   if(fp3InstMesh){
@@ -4398,6 +4695,15 @@ function tick3D(now){
   if(camTrans){
     camera.position.lerp(camGoalPos, 0.1); orbit.target.lerp(camGoalLook, 0.1);
     if(camera.position.distanceTo(camGoalPos) < 0.03) camTrans = false;
+  } else if(mode3D === "f" && fp3FollowTracked && fp3Particles.length){
+    const tIdx = Math.max(0, Math.min(fp3Particles.length - 1, +($("sFp3Track")?.value || 0)));
+    const tp = fp3Particles[tIdx];
+    if(tp){
+      _fp3CamGoal.set(tp.x, tp.y, tp.z);
+      _fp3CamDelta.subVectors(_fp3CamGoal, orbit.target).multiplyScalar(0.12);
+      orbit.target.add(_fp3CamDelta);
+      camera.position.add(_fp3CamDelta);
+    }
   }
   orbit.update();
 
@@ -4518,11 +4824,18 @@ renderAll = function(){
 };
 window.addEventListener("resize", resize3D);
 
-// Keys 1-9 jump directly to the 9 3D WebGL regimes, 0 returns to 2D Panels
+// Keys 1-0 jump directly to the 10 3D WebGL regimes; P/F/I/M/H control Mode 'f'
 window.addEventListener("keydown", e => {
-  if(e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if(e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
   const km = { "1":"d","2":"c","3":"b","4":"a","5":"s","6":"h","7":"k","8":"m","9":"g","0":"f" };
-  if(km[e.key]){ switchTopTab("3d"); set3DMode(km[e.key]); }
+  if(km[e.key]){ switchTopTab("3d"); set3DMode(km[e.key]); return; }
+  if(activeView === "3d" && mode3D === "f"){
+    const k = e.key.toLowerCase();
+    if(k === "p"){ e.preventDefault(); toggleFp3Pause(); }
+    else if(k === "f"){ e.preventDefault(); toggleFp3Follow(); }
+    else if(k === "m"){ e.preventDefault(); toggleFp3Slice(); }
+    else if(k === "h"){ e.preventDefault(); toggleFp3Hodge(); }
+  }
 });
 
 // Init
@@ -4546,10 +4859,10 @@ function apply3DThemeAndPostFX(){
 
 function updatePostFX3D(){
   const enabled = $("chkBloom3D") ? $("chkBloom3D").checked : true;
-  const str = $("sBloomStr") ? Number($("sBloomStr").value) / 100 : 0.08;
-  const rad = $("sBloomRad") ? Number($("sBloomRad").value) / 100 : 0.15;
-  const thr = $("sBloomThr") ? Number($("sBloomThr").value) / 100 : 0.78;
-  const exp = $("sToneExp") ? Number($("sToneExp").value) / 100 : 1.00;
+  const str = $("sBloomStr") ? Number($("sBloomStr").value) / 100 : 0.24;
+  const rad = $("sBloomRad") ? Number($("sBloomRad").value) / 100 : 0.32;
+  const thr = $("sBloomThr") ? Number($("sBloomThr").value) / 100 : 0.48;
+  const exp = $("sToneExp") ? Number($("sToneExp").value) / 100 : 1.06;
   if($("vBloomStr")) $("vBloomStr").textContent = str.toFixed(2);
   if($("vBloomRad")) $("vBloomRad").textContent = rad.toFixed(2);
   if($("vBloomThr")) $("vBloomThr").textContent = thr.toFixed(2);
@@ -4567,10 +4880,10 @@ function updatePostFX3D(){
 
 function resetPostFX3D(){
   if($("chkBloom3D")) $("chkBloom3D").checked = true;
-  if($("sBloomStr")) $("sBloomStr").value = 8;
-  if($("sBloomRad")) $("sBloomRad").value = 15;
-  if($("sBloomThr")) $("sBloomThr").value = 78;
-  if($("sToneExp")) $("sToneExp").value = 100;
+  if($("sBloomStr")) $("sBloomStr").value = 24;
+  if($("sBloomRad")) $("sBloomRad").value = 32;
+  if($("sBloomThr")) $("sBloomThr").value = 48;
+  if($("sToneExp")) $("sToneExp").value = 106;
   updatePostFX3D();
   toast("3D Post-FX reset to defaults");
 }
@@ -6878,6 +7191,48 @@ window.addEventListener("resize", () => { if(activeView === "labs") startLabsLoo
 updateSynthLab();
 updateQpeLab();
 renderChallenges();
+
+// === v3.14 HUD COLLAPSIBLE ACCORDIONS ===
+(function initHudAccordions(){
+  const hud = $("hud");
+  if(!hud) return;
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem("emg_hud_acc") || "{}"); } catch(_){}
+  const headers = Array.from(hud.querySelectorAll("h2"));
+  headers.forEach((h2, idx) => {
+    const key = "sec_" + idx + "_" + h2.textContent.trim().slice(0, 18);
+    const body = document.createElement("div");
+    body.className = "acc-body";
+    body.style.display = "flex";
+    body.style.flexDirection = "column";
+    body.style.gap = "5px";
+    let cur = h2.nextSibling;
+    while(cur){
+      const nxt = cur.nextSibling;
+      if(cur.nodeType === 1 && cur.tagName === "H2") break;
+      body.appendChild(cur);
+      cur = nxt;
+    }
+    h2.parentNode.insertBefore(body, cur);
+    h2.classList.add("acc-hdr");
+    const chev = document.createElement("span");
+    chev.className = "acc-chev";
+    chev.innerHTML = "&#9662;";
+    h2.appendChild(chev);
+    if(saved[key]){
+      h2.classList.add("collapsed");
+      body.classList.add("collapsed");
+    }
+    h2.addEventListener("click", ev => {
+      if(ev.target.tagName === "BUTTON") return;
+      const isCol = h2.classList.toggle("collapsed");
+      body.classList.toggle("collapsed", isCol);
+      saved[key] = isCol;
+      try { localStorage.setItem("emg_hud_acc", JSON.stringify(saved)); } catch(_){}
+    });
+  });
+})();
+
 // Default landing view: the 3D field ↔ particle simulation is the main visual.
 requestAnimationFrame(() => { switchTopTab("3d"); set3DMode("f"); });
 

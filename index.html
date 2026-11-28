@@ -1605,7 +1605,7 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
             <option value="source">Active Source</option>
           </select>
         </div>
-        <div class="ctl"><label>Particles <output id="vFp3Count">72</output></label><input type="range" id="sFp3Count" min="8" max="180" step="2" value="72" oninput="resetFieldParticle3D()"></div>
+        <div class="ctl"><label>Particles <output id="vFp3Count">72</output></label><input type="range" id="sFp3Count" min="8" max="360" step="4" value="72" oninput="resetFieldParticle3D()"></div>
         <div class="ctl"><label>Field Strength <output id="vFp3Field">1.0</output></label><input type="range" id="sFp3Field" min="0.2" max="2.5" step="0.1" value="1.0" oninput="updateFieldParticle3DControls()"></div>
         <div class="ctl"><label>Coupling <output id="vFp3Couple">0.65</output></label><input type="range" id="sFp3Couple" min="0" max="1" step="0.05" value="0.65" oninput="updateFieldParticle3DControls()"></div>
         <div class="ctl"><label>Particle Interaction <output id="vFp3Interact">0.35</output></label><input type="range" id="sFp3Interact" min="0" max="1" step="0.05" value="0.35" oninput="updateFieldParticle3DControls()"></div>
@@ -1654,10 +1654,10 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
     <h2>3D Post-Processing &amp; Bloom <button type="button" style="padding:2px 6px;font-size:7.4px" onclick="resetPostFX3D()">Reset</button></h2>
     <label class="chk-row"><input type="checkbox" id="chkBloom3D" checked onchange="updatePostFX3D()"/> Enable Unreal Bloom</label>
     <div class="grid2">
-      <div class="ctl"><label>Strength <output id="vBloomStr">0.44</output></label><input type="range" id="sBloomStr" min="0" max="150" value="44" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Radius <output id="vBloomRad">0.42</output></label><input type="range" id="sBloomRad" min="0" max="120" value="42" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Threshold <output id="vBloomThr">0.22</output></label><input type="range" id="sBloomThr" min="0" max="100" value="22" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Exposure <output id="vToneExp">1.14</output></label><input type="range" id="sToneExp" min="50" max="200" value="114" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Strength <output id="vBloomStr">0.08</output></label><input type="range" id="sBloomStr" min="0" max="150" value="8" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Radius <output id="vBloomRad">0.15</output></label><input type="range" id="sBloomRad" min="0" max="120" value="15" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Threshold <output id="vBloomThr">0.78</output></label><input type="range" id="sBloomThr" min="0" max="100" value="78" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Exposure <output id="vToneExp">1.00</output></label><input type="range" id="sToneExp" min="50" max="200" value="100" oninput="updatePostFX3D()"/></div>
     </div>
     <div class="metric"><span>Active 3D Regime</span><b class="c" id="m3State">Proton (p⁺)</b></div>
     <div class="metric"><span>Derived / DESY Output</span><b class="e" id="m3Mass">938.2517 MeV</b></div>
@@ -3298,12 +3298,12 @@ function init3D(){
   renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1)); renderer.setClearColor(0x03060d, 1);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.14;
+  renderer.toneMappingExposure = 1.00;
   stage3dEl.appendChild(renderer.domElement);
 
   composer = new THREE.EffectComposer(renderer);
   composer.addPass(new THREE.RenderPass(scene, camera));
-  window.bloomPass3D = new THREE.UnrealBloomPass(new THREE.Vector2(800, 600), 0.44, 0.42, 0.22);
+  window.bloomPass3D = new THREE.UnrealBloomPass(new THREE.Vector2(800, 600), 0.08, 0.15, 0.78);
   composer.addPass(window.bloomPass3D);
 
   // Subtle deep-space ambient starfield for 3D depth perception
@@ -3519,6 +3519,23 @@ function init3D(){
   });
   stage3dEl.addEventListener("pointerleave", hideTip);
   stage3dEl.addEventListener("click", ev => {
+    if(ev.shiftKey && mode3D === "f" && gFieldParticle.visible){
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouse3D.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse3D.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster3D.setFromCamera(mouse3D, camera);
+      const camDir = new THREE.Vector3();
+      camera.getWorldDirection(camDir);
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, orbit.target);
+      const pt = new THREE.Vector3();
+      if(raycaster3D.ray.intersectPlane(plane, pt)){
+        pt.x = Math.max(-2.9, Math.min(2.9, pt.x));
+        pt.y = Math.max(-2.3, Math.min(2.3, pt.y));
+        pt.z = Math.max(-2.9, Math.min(2.9, pt.z));
+        fp3InjectWavepacket(pt.x, pt.y, pt.z, 2.2);
+      }
+      return;
+    }
     const hit = raycast3DHitAt(ev);
     const obj = hit ? hit.object : null;
     if(!obj || !obj.userData?.kind) return;
@@ -3649,6 +3666,7 @@ function set3DMode(m){
     $("m3State").textContent = `Field ↔ Particle · ${fp3Preset}`;
     $("m3Mass").textContent = `${fp3Particles.length} agents · coupling ${fp3Couple().toFixed(2)}`;
     updateFieldParticle3DControls();
+    fp3InitChart();
   }
   syncUrlHash();
 }
@@ -3694,11 +3712,14 @@ function stageParticle3D(sym){
 
 
 // --- MAIN 3D FIELD ↔ PARTICLE DYNAMICS ---
-const FP3_GRID = 16, FP3_PARTICLE_DEFAULT = 72, FP3_MAX_PARTICLES = 180, FP3_TRAIL_LEN = 20;
+const FP3_GRID = 16, FP3_PARTICLE_DEFAULT = 72, FP3_MAX_PARTICLES = 360, FP3_TRAIL_LEN = 20;
+const FP3_PDE_N = FP3_GRID * FP3_GRID * FP3_GRID;
 let fp3Preset = "waves", fp3Particles = [], fp3FieldPts = null, fp3FieldColors = null, fp3TrailLines = null, fp3TrailColors = null, fp3GradientLines = null, fp3FieldValues = null, fp3MathGroup = null, fp3GradArrow = null, fp3ForceArrow = null, fp3VelArrow = null, fp3HodgeExactLines = null, fp3HodgeCoexactLines = null, fp3HodgeHarmonicLines = null, fp3HodgeExactArrow = null, fp3HodgeCoexactArrow = null, fp3HodgeHarmonicArrow = null, fp3HodgeVisible = false, fp3HodgePulseAt = 0;
 let fp3InstMesh = null, fp3ParticlePts = null, fp3ParticlePos = null, fp3ParticleColors = null, fp3TrackRing = null, fp3Paused = false, fp3ShockAmp = 0, fp3ShockR = 0, fp3SimTime = 0;
 let fp3HodgeDisc = null, fp3HodgeCache = null, fp3HodgeLastT = -1, fp3HodgeNextUpdate = 0, fp3SimAccum = 0, fp3Frame = 0, fp3EMGStates = [], fp3EMGTable = null;
 let fp3TopoShellA=null, fp3TopoShellB=null, fp3TopoRing=null, fp3TopoQuarks=null, fp3TopoCore=null;
+let fp3PdeU = new Float32Array(FP3_PDE_N), fp3PdeV = new Float32Array(FP3_PDE_N), fp3PdeNext = new Float32Array(FP3_PDE_N);
+const fp3Hist = { labels: [], energy: [], speed: [], exact: [], coexact: [], harmonic: [] };
 const _fp3Col = new THREE.Color(), _fp3TmpCol = new THREE.Color(), _fp3Obj = new THREE.Object3D();
 const _fp3QuarkCols = [new THREE.Color(0xf43f5e), new THREE.Color(0x4ade80), new THREE.Color(0x38bdf8)];
 function fp3Mode(){ return $("sFp3Mode")?.value || "agent"; }
@@ -3710,6 +3731,121 @@ function fp3Source(){ return +( $("sFp3Source")?.value || .8 ); }
 function fp3WriteColor(v, arr, idx){ const q=Math.max(0,Math.min(1,.5+.42*Math.tanh(v))); _fp3Col.setHSL(.55-.48*q,.82,.48+.10*q); arr[idx]=_fp3Col.r; arr[idx+1]=_fp3Col.g; arr[idx+2]=_fp3Col.b; }
 function fp3ParticleHex(mode, qx){ return mode==="probe"?0x38bdf8:mode==="source"?0xfbbf24:(qx>0?0xf43f5e:qx<0?0xa78bfa:0x2dd4bf); }
 function toggleFp3Pause(){ fp3Paused=!fp3Paused; const b=$("btnFp3Pause"); if(b) b.textContent=fp3Paused?"Resume":"Pause"; }
+function fp3GridIdx(ix, iy, iz){ return (iz * FP3_GRID + iy) * FP3_GRID + ix; }
+function fp3SamplePde(x, y, z){
+  const gx = Math.max(0, Math.min(FP3_GRID - 1.0001, (x + 3.0) * (FP3_GRID - 1) / 6.0));
+  const gy = Math.max(0, Math.min(FP3_GRID - 1.0001, (y + 2.45) * (FP3_GRID - 1) / 4.9));
+  const gz = Math.max(0, Math.min(FP3_GRID - 1.0001, (z + 3.0) * (FP3_GRID - 1) / 6.0));
+  const x0 = gx | 0, y0 = gy | 0, z0 = gz | 0;
+  const tx = gx - x0, ty = gy - y0, tz = gz - z0;
+  const c000 = fp3PdeU[fp3GridIdx(x0, y0, z0)],     c100 = fp3PdeU[fp3GridIdx(x0+1, y0, z0)];
+  const c010 = fp3PdeU[fp3GridIdx(x0, y0+1, z0)],   c110 = fp3PdeU[fp3GridIdx(x0+1, y0+1, z0)];
+  const c001 = fp3PdeU[fp3GridIdx(x0, y0, z0+1)],   c101 = fp3PdeU[fp3GridIdx(x0+1, y0, z0+1)];
+  const c011 = fp3PdeU[fp3GridIdx(x0, y0+1, z0+1)], c111 = fp3PdeU[fp3GridIdx(x0+1, y0+1, z0+1)];
+  const c00 = c000*(1-tx) + c100*tx, c10 = c010*(1-tx) + c110*tx;
+  const c01 = c001*(1-tx) + c101*tx, c11 = c011*(1-tx) + c111*tx;
+  return (c00*(1-ty) + c10*ty)*(1-tz) + (c01*(1-ty) + c11*ty)*tz;
+}
+function fp3PdeGradient(x, y, z){
+  const e = 0.22;
+  return {
+    x: (fp3SamplePde(x+e, y, z) - fp3SamplePde(x-e, y, z)) / (2*e),
+    y: (fp3SamplePde(x, y+e, z) - fp3SamplePde(x, y-e, z)) / (2*e),
+    z: (fp3SamplePde(x, y, z+e) - fp3SamplePde(x, y, z-e)) / (2*e)
+  };
+}
+function fp3DepositPde(x, y, z, amp, rad = 0.72){
+  const r2Max = rad * rad;
+  const ixMin = Math.max(1, Math.floor((x - rad + 3.0) * (FP3_GRID - 1) / 6.0));
+  const ixMax = Math.min(FP3_GRID - 2, Math.ceil((x + rad + 3.0) * (FP3_GRID - 1) / 6.0));
+  const iyMin = Math.max(1, Math.floor((y - rad + 2.45) * (FP3_GRID - 1) / 4.9));
+  const iyMax = Math.min(FP3_GRID - 2, Math.ceil((y + rad + 2.45) * (FP3_GRID - 1) / 4.9));
+  const izMin = Math.max(1, Math.floor((z - rad + 3.0) * (FP3_GRID - 1) / 6.0));
+  const izMax = Math.min(FP3_GRID - 2, Math.ceil((z + rad + 3.0) * (FP3_GRID - 1) / 6.0));
+  const inv2s2 = 1 / (2 * 0.28 * 0.28 * rad * rad + 0.08);
+  for(let iz = izMin; iz <= izMax; iz++){
+    const gz = -3.0 + 6.0 * iz / (FP3_GRID - 1), dz = gz - z;
+    for(let iy = iyMin; iy <= iyMax; iy++){
+      const gy = -2.45 + 4.9 * iy / (FP3_GRID - 1), dy = gy - y;
+      for(let ix = ixMin; ix <= ixMax; ix++){
+        const gx = -3.0 + 6.0 * ix / (FP3_GRID - 1), dx = gx - x;
+        const r2 = dx*dx + dy*dy + dz*dz;
+        if(r2 <= r2Max){
+          const idx = fp3GridIdx(ix, iy, iz);
+          fp3PdeV[idx] += amp * Math.exp(-r2 * inv2s2);
+        }
+      }
+    }
+  }
+}
+function fp3StepPde(dt, srcs, sourceStrength, coupling){
+  const c2 = 0.42, damp = 1.65, subSteps = 2, hdt = Math.min(0.032, dt / subSteps);
+  if(srcs.length && sourceStrength > 0.001 && coupling > 0.001){
+    const sAmp = coupling * sourceStrength * 0.85 * dt;
+    for(let i = 0; i < srcs.length; i++){
+      const p = srcs[i];
+      fp3DepositPde(p.x, p.y, p.z, sAmp * p.q, 0.72);
+    }
+  }
+  const N = FP3_GRID, N2 = N * N;
+  for(let s = 0; s < subSteps; s++){
+    for(let iz = 1; iz < N - 1; iz++){
+      const zOff = iz * N2;
+      for(let iy = 1; iy < N - 1; iy++){
+        const yOff = zOff + iy * N;
+        for(let ix = 1; ix < N - 1; ix++){
+          const i = yOff + ix;
+          const lap = fp3PdeU[i-1] + fp3PdeU[i+1] + fp3PdeU[i-N] + fp3PdeU[i+N] + fp3PdeU[i-N2] + fp3PdeU[i+N2] - 6*fp3PdeU[i];
+          const vNew = (fp3PdeV[i] + c2 * lap * hdt) * Math.exp(-damp * hdt);
+          fp3PdeV[i] = Math.max(-4.5, Math.min(4.5, vNew));
+          fp3PdeNext[i] = Math.max(-3.0, Math.min(3.0, fp3PdeU[i] + fp3PdeV[i] * hdt));
+        }
+      }
+    }
+    fp3PdeU.set(fp3PdeNext);
+  }
+}
+function fp3InjectWavepacket(x, y, z, amp = 2.2){
+  fp3DepositPde(x, y, z, amp * 3.2, 1.15);
+  for(let i = 0; i < fp3Particles.length; i++){
+    const p = fp3Particles[i], dx = p.x - x, dy = p.y - y, dz = p.z - z;
+    const r = Math.hypot(dx, dy, dz) + 0.18;
+    if(r < 2.4){
+      const kick = amp * 0.55 * Math.exp(-r * r / 1.4) / r;
+      p.vx += dx * kick; p.vy += dy * kick; p.vz += dz * kick;
+    }
+  }
+  logEvent(`Injected 3D wavepacket at (${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}).`, "info");
+  toast(`⚡ Wavepacket @ (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)})`);
+}
+function fp3InitChart(){
+  if(mode3D !== "f") return;
+  renderChart3D("line", {
+    labels: fp3Hist.labels,
+    datasets: [
+      { label: "Field RMS", data: fp3Hist.energy, borderColor: "#38bdf8", pointRadius: 0, borderWidth: 1.6 },
+      { label: "Mean Speed", data: fp3Hist.speed, borderColor: "#fbbf24", pointRadius: 0, borderWidth: 1.6 },
+      { label: "Exact %", data: fp3Hist.exact, borderColor: "#2dd4bf", pointRadius: 0, borderWidth: 1.2, borderDash: [3, 3] },
+      { label: "Coexact %", data: fp3Hist.coexact, borderColor: "#a78bfa", pointRadius: 0, borderWidth: 1.2, borderDash: [3, 3] }
+    ]
+  }, { animation: false, scales: { x: { display: false }, y: { min: 0 } } });
+}
+function fp3PushChartSample(t, energyRms, meanSpeed){
+  const hf = fp3HodgeCache?.fractions || { exact: 0, coexact: 0, harmonic: 0 };
+  fp3Hist.labels.push(t.toFixed(1));
+  fp3Hist.energy.push(Number(energyRms.toFixed(3)));
+  fp3Hist.speed.push(Number(meanSpeed.toFixed(3)));
+  fp3Hist.exact.push(Number((hf.exact).toFixed(3)));
+  fp3Hist.coexact.push(Number((hf.coexact).toFixed(3)));
+  fp3Hist.harmonic.push(Number((hf.harmonic).toFixed(3)));
+  if(fp3Hist.labels.length > 48){
+    fp3Hist.labels.shift(); fp3Hist.energy.shift(); fp3Hist.speed.shift();
+    fp3Hist.exact.shift(); fp3Hist.coexact.shift(); fp3Hist.harmonic.shift();
+  }
+  if(mode3D === "f" && chart3dInst && !$("dock3dWrap")?.classList.contains("min")){
+    chart3dInst.update("none");
+  }
+}
 function fp3SyncGlyphs(n, t, trackIdx){
   if(!fp3TopoShellA||!fp3TopoShellB||!fp3TopoRing||!fp3TopoCore||!fp3TopoQuarks) return;
   const mats=[fp3TopoShellA,fp3TopoShellB,fp3TopoRing,fp3TopoCore];
@@ -3745,26 +3881,24 @@ function initFieldParticle3D(){
     const x=-3.0+6*ix/(FP3_GRID-1), y=-2.45+4.9*iy/(FP3_GRID-1), z=-3.0+6*iz/(FP3_GRID-1); pos[k*3]=x;pos[k*3+1]=y;pos[k*3+2]=z; col[k*3]=.2;col[k*3+1]=.6;col[k*3+2]=1;k++;
   }
   const geo=new THREE.BufferGeometry(); geo.setAttribute("position",new THREE.BufferAttribute(pos,3)); fp3FieldColors=new THREE.BufferAttribute(col,3); geo.setAttribute("color",fp3FieldColors);
-  fp3FieldPts=new THREE.Points(geo,new THREE.PointsMaterial({size:.062,vertexColors:true,transparent:true,opacity:.38,depthWrite:false,blending:THREE.AdditiveBlending}));
+  fp3FieldPts=new THREE.Points(geo,new THREE.PointsMaterial({size:.052,vertexColors:true,transparent:true,opacity:.22,depthWrite:false}));
   gFieldParticle.add(fp3FieldPts);
   fp3FieldValues=new Float32Array(n);
   const maxTrailFloats=FP3_MAX_PARTICLES*(FP3_TRAIL_LEN-1)*6;
   const tGeo=new THREE.BufferGeometry(); tGeo.setAttribute("position",new THREE.BufferAttribute(new Float32Array(maxTrailFloats),3));
   fp3TrailColors=new THREE.BufferAttribute(new Float32Array(maxTrailFloats),3); tGeo.setAttribute("color",fp3TrailColors);
-  fp3TrailLines=new THREE.LineSegments(tGeo,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.78,depthWrite:false,blending:THREE.AdditiveBlending})); gFieldParticle.add(fp3TrailLines);
+  fp3TrailLines=new THREE.LineSegments(tGeo,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.48,depthWrite:false})); gFieldParticle.add(fp3TrailLines);
   const gg=5, gp=new Float32Array(gg*gg*gg*6); let gi=0;
   for(let iz=0;iz<gg;iz++)for(let iy=0;iy<gg;iy++)for(let ix=0;ix<gg;ix++){const x=-2.7+5.4*ix/(gg-1),y=-2.2+4.4*iy/(gg-1),z=-2.7+5.4*iz/(gg-1);gp[gi++]=x;gp[gi++]=y;gp[gi++]=z;gp[gi++]=x;gp[gi++]=y;gp[gi++]=z;}
-  const ggeo=new THREE.BufferGeometry();ggeo.setAttribute("position",new THREE.BufferAttribute(gp,3));fp3GradientLines=new THREE.LineSegments(ggeo,new THREE.LineBasicMaterial({color:0x38bdf8,transparent:true,opacity:.20,depthWrite:false}));gFieldParticle.add(fp3GradientLines);
+  const ggeo=new THREE.BufferGeometry();ggeo.setAttribute("position",new THREE.BufferAttribute(gp,3));fp3GradientLines=new THREE.LineSegments(ggeo,new THREE.LineBasicMaterial({color:0x38bdf8,transparent:true,opacity:.18,depthWrite:false}));gFieldParticle.add(fp3GradientLines);
   fp3InstMesh=new THREE.InstancedMesh(new THREE.SphereGeometry(.08,12,8),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:1,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending}),FP3_MAX_PARTICLES);
   fp3InstMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); fp3InstMesh.frustumCulled=false; fp3InstMesh.renderOrder=30; fp3InstMesh.visible=false; gFieldParticle.add(fp3InstMesh);
 
-  // Topological particle glyphs: miniaturised nested simplicial shells, circulating
-  // toroidal loop, core, and three-node quark triad driven by each particle's EMG state.
-  const topoShellMatA=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.82,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending});
-  const topoShellMatB=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.48,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending});
-  const topoRingMat=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.46,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending});
-  const topoCoreMat=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:1,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending});
-  const topoQuarkMat=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:1,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending});
+  const topoShellMatA=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.55,depthWrite:false,depthTest:false});
+  const topoShellMatB=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.28,depthWrite:false,depthTest:false});
+  const topoRingMat=new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.30,depthWrite:false,depthTest:false});
+  const topoCoreMat=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.85,depthWrite:false,depthTest:false});
+  const topoQuarkMat=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.85,depthWrite:false,depthTest:false});
   fp3TopoShellA=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.10,1),topoShellMatA,FP3_MAX_PARTICLES);
   fp3TopoShellB=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.15,1),topoShellMatB,FP3_MAX_PARTICLES);
   fp3TopoRing=new THREE.InstancedMesh(new THREE.TorusGeometry(.11,.009,6,20),topoRingMat,FP3_MAX_PARTICLES);
@@ -3790,6 +3924,8 @@ function initFieldParticle3D(){
 }
 function resetFieldParticle3D(){
   const n=Math.min(FP3_MAX_PARTICLES,fp3Num()),mode=fp3Mode(); fp3Particles=[]; fp3EMGStates=Array.from({length:n},(_,i)=>fp3EMGState(i)); fp3HodgeNextUpdate=0;
+  fp3PdeU.fill(0); fp3PdeV.fill(0); fp3PdeNext.fill(0);
+  fp3Hist.labels.length=0; fp3Hist.energy.length=0; fp3Hist.speed.length=0; fp3Hist.exact.length=0; fp3Hist.coexact.length=0; fp3Hist.harmonic.length=0;
   for(let i=0;i<n;i++){
     const a=2*Math.PI*((i*0.6180339887)%1), r=.55+2.05*(((i*0.3819660113)%1)**.7), emg=fp3EMGStates[i];
     const x=Math.cos(a)*r*.78, y=(.5-((i*0.754877666)%1))*3.0, z=Math.sin(a)*r*.78, vTan=fp3Preset==="vortex"?.55/Math.max(.6,r):.12;
@@ -3815,7 +3951,11 @@ function resetFieldParticle3D(){
     fp3TrackRing.position.set(tp0.x,tp0.y,tp0.z);
   }
   updateFieldParticle3DControls();
-  if(mode3D==="f"){ $("m3State").textContent=`Field ↔ Particle · ${fp3Preset}`; $("m3Mass").textContent=`${fp3Particles.length} ${mode}s · coupling ${fp3Couple().toFixed(2)}`; }
+  if(mode3D==="f"){
+    $("m3State").textContent=`Field ↔ Particle · ${fp3Preset}`;
+    $("m3Mass").textContent=`${fp3Particles.length} ${mode}s · coupling ${fp3Couple().toFixed(2)}`;
+    fp3InitChart();
+  }
 }
 function setFieldParticle3DPreset(kind){fp3Preset=kind;fp3HodgeNextUpdate=0;resetFieldParticle3D();}
 function updateFieldParticle3DControls(){
@@ -3868,40 +4008,50 @@ function stepFieldParticle3D(dt){
     p.z=Math.max(-3.15,Math.min(3.15,p.z+p.vz*dt));
   }
 
-  // Pairwise particle-particle forces & active-source induced field gradients at new positions
+  // Evolve 3D Wave/Diffusion PDE perturbation grid (propagates wakes & Shift+Click pulses)
+  const srcs=mode==="source"?fp3Particles:[];
+  fp3StepPde(dt, srcs, source, coupling);
+
+  // O(N) Uniform-Grid Spatial Hashing for pairwise particle-particle forces
   const pairX=new Float32Array(n), pairY=new Float32Array(n), pairZ=new Float32Array(n);
-  const srcGx=new Float32Array(n), srcGy=new Float32Array(n), srcGz=new Float32Array(n);
-  const hasPair=interact>0.001, hasSrc=mode==="source" && source>0.001 && coupling>0.001;
-  if(hasPair || hasSrc){
-    const sig2=0.85;
+  if(interact>0.001){
+    const cellSize=1.55, invCell=1/cellSize;
+    const buckets=new Map();
+    const keyOf=(cx,cy,cz)=>((cx+16)<<10)|((cy+16)<<5)|(cz+16);
     for(let i=0;i<n;i++){
-      const pi=fp3Particles[i];
-      for(let j=i+1;j<n;j++){
-        const pj=fp3Particles[j], dx=pi.x-pj.x, dy=pi.y-pj.y, dz=pi.z-pj.z, r2=dx*dx+dy*dy+dz*dz;
-        if(hasPair && r2<2.25){
-          const soft=r2+0.09, f=interact*Math.max(-0.8,Math.min(1.4,0.018/(soft*soft)+0.012*(pi.q*pj.q)/(soft*Math.sqrt(soft))));
-          pairX[i]+=dx*f/pi.mass; pairY[i]+=dy*f/pi.mass; pairZ[i]+=dz*f/pi.mass;
-          pairX[j]-=dx*f/pj.mass; pairY[j]-=dy*f/pj.mass; pairZ[j]-=dz*f/pj.mass;
-        }
-        if(hasSrc && r2<6.25){
-          const kern=(source*0.14/sig2)*Math.exp(-r2/(2*sig2));
-          srcGx[i]-=dx*kern*pj.q; srcGy[i]-=dy*kern*pj.q; srcGz[i]-=dz*kern*pj.q;
-          srcGx[j]+=dx*kern*pi.q; srcGy[j]+=dy*kern*pi.q; srcGz[j]+=dz*kern*pi.q;
+      const p=fp3Particles[i], cx=Math.floor(p.x*invCell), cy=Math.floor(p.y*invCell), cz=Math.floor(p.z*invCell);
+      const k=keyOf(cx,cy,cz);
+      let b=buckets.get(k); if(!b){ b=[]; buckets.set(k,b); }
+      b.push(i);
+    }
+    for(let i=0;i<n;i++){
+      const pi=fp3Particles[i], cx=Math.floor(pi.x*invCell), cy=Math.floor(pi.y*invCell), cz=Math.floor(pi.z*invCell);
+      for(let dz=-1;dz<=1;dz++) for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++){
+        const b=buckets.get(keyOf(cx+dx,cy+dy,cz+dz));
+        if(!b) continue;
+        for(let bi=0;bi<b.length;bi++){
+          const j=b[bi]; if(j<=i) continue;
+          const pj=fp3Particles[j], rx=pi.x-pj.x, ry=pi.y-pj.y, rz=pi.z-pj.z, r2=rx*rx+ry*ry+rz*rz;
+          if(r2<2.25){
+            const soft=r2+0.09, f=interact*Math.max(-0.8,Math.min(1.4,0.018/(soft*soft)+0.012*(pi.q*pj.q)/(soft*Math.sqrt(soft))));
+            pairX[i]+=rx*f/pi.mass; pairY[i]+=ry*f/pi.mass; pairZ[i]+=rz*f/pi.mass;
+            pairX[j]-=rx*f/pj.mass; pairY[j]-=ry*f/pj.mass; pairZ[j]-=rz*f/pj.mass;
+          }
         }
       }
     }
   }
 
-  // Velocity Verlet Step 2: evaluate forces at x(t+dt) and complete second half-kick
-  const srcs=mode==="source"?fp3Particles:[];
+  // Velocity Verlet Step 2: evaluate forces at x(t+dt) (analytic + 3D PDE wake + Hodge) & complete half-kick
   let energy=0, speed=0;
   for(let i=0;i<n;i++){
     const p=fp3Particles[i], emg=fp3EMGStates[i]||fp3EMGState(i);
     const g0=fp3EMGGradient(p.x,p.y,p.z,t);
+    const gpde=fp3PdeGradient(p.x,p.y,p.z);
     const g={
-      x:(Number.isFinite(g0.x)?g0.x:0)+srcGx[i],
-      y:(Number.isFinite(g0.y)?g0.y:0)+srcGy[i],
-      z:(Number.isFinite(g0.z)?g0.z:0)+srcGz[i]
+      x:(Number.isFinite(g0.x)?g0.x:0)+gpde.x,
+      y:(Number.isFinite(g0.y)?g0.y:0)+gpde.y,
+      z:(Number.isFinite(g0.z)?g0.z:0)+gpde.z
     };
     const charge=emg.qx, massScale=p.mass;
     const ff=coupling*(charge===0?0.35:charge)/massScale;
@@ -3927,16 +4077,15 @@ function stepFieldParticle3D(dt){
     if(spd>2.8){ const inv=2.8/spd; p.vx*=inv; p.vy*=inv; p.vz*=inv; }
     const dampAx=-damp*p.vx, dampAy=-damp*p.vy, dampAz=-damp*p.vz;
     const ax=consAx+dampAx, ay=consAy+dampAy, az=consAz+dampAz;
-    const phiRaw=fp3EMGPotential(p.x,p.y,p.z,t), phiNow=Number.isFinite(phiRaw)?phiRaw:0;
+    const phiRaw=fp3EMGPotential(p.x,p.y,p.z,t,fp3SamplePde(p.x,p.y,p.z)), phiNow=Number.isFinite(phiRaw)?phiRaw:0;
     p.math={phi:phiNow,grad:g,exactAcc:{x:exactAx,y:exactAy,z:exactAz},coexactAcc:{x:coexactAx,y:coexactAy,z:coexactAz},harmonicAcc:{x:harmonicAx,y:harmonicAy,z:harmonicAz},fieldAcc:{x:fieldAx,y:fieldAy,z:fieldAz},topoAcc:{x:topoAx,y:topoAy,z:topoAz},pairAcc:{x:pairX[i],y:pairY[i],z:pairZ[i]},dampAcc:{x:dampAx,y:dampAy,z:dampAz},totalAcc:{x:ax,y:ay,z:az},charge,massScale,mev:emg.mev,P:emg.P,Q:emg.Q,k:emg.k,kap:emg.kap};
     p.trail.push([p.x,p.y,p.z]); if(p.trail.length>FP3_TRAIL_LEN) p.trail.shift();
     energy+=phiNow*phiNow; speed+=Math.min(2.8,spd);
   }
   const positions=fp3FieldPts.geometry.attributes.position.array, colors=fp3FieldColors.array; let k=0;
   for(let iz=0;iz<FP3_GRID;iz++)for(let iy=0;iy<FP3_GRID;iy++)for(let ix=0;ix<FP3_GRID;ix++){
-    const x=positions[k*3],y=positions[k*3+1],z=positions[k*3+2];let src=0;
-    if(srcs.length && (fp3Frame%2===0)){for(const p of srcs){const dx=x-p.x,dy=y-p.y,dz=z-p.z,rr=dx*dx+dy*dy+dz*dz;if(rr<4.0)src+=source*p.q*Math.exp(-rr/1.2)*.035;}}
-    const v=fp3EMGPotential(x,y,z,t,src);fp3FieldValues[k]=v;fp3WriteColor(v,colors,k*3);k++;
+    const x=positions[k*3],y=positions[k*3+1],z=positions[k*3+2];
+    const v=fp3EMGPotential(x,y,z,t,fp3PdeU[k]);fp3FieldValues[k]=v;fp3WriteColor(v,colors,k*3);k++;
   }
   fp3FieldColors.needsUpdate=true;
   updateFieldParticle3DMathOverlay(t);
@@ -3950,8 +4099,10 @@ function stepFieldParticle3D(dt){
     }
   }
   fp3TrailLines.geometry.attributes.position.needsUpdate=true; fp3TrailColors.needsUpdate=true; fp3TrailLines.geometry.setDrawRange(0,ti/3);
-  if(fp3Frame%4===0){ const gp=fp3GradientLines.geometry.attributes.position.array;let gi=0;for(let iz=0;iz<5;iz++)for(let iy=0;iy<5;iy++)for(let ix=0;ix<5;ix++){const x=-2.7+5.4*ix/4,y=-2.2+4.4*iy/4,z=-2.7+5.4*iz/4,g=fp3EMGGradient(x,y,z,t),L=.22/(Math.hypot(g.x,g.y,g.z)+.8);gp[gi++]=x;gp[gi++]=y;gp[gi++]=z;gp[gi++]=x+g.x*L;gp[gi++]=y+g.y*L;gp[gi++]=z+g.z*L;}fp3GradientLines.geometry.attributes.position.needsUpdate=true; }
-  $("mFp3Energy").textContent=Math.sqrt(energy/Math.max(1,n)).toFixed(3); $("mFp3Speed").textContent=(speed/Math.max(1,n)).toFixed(3);
+  if(fp3Frame%4===0){ const gp=fp3GradientLines.geometry.attributes.position.array;let gi=0;for(let iz=0;iz<5;iz++)for(let iy=0;iy<5;iy++)for(let ix=0;ix<5;ix++){const x=-2.7+5.4*ix/4,y=-2.2+4.4*iy/4,z=-2.7+5.4*iz/4,g0=fp3EMGGradient(x,y,z,t),gpde=fp3PdeGradient(x,y,z),gx=g0.x+gpde.x,gy=g0.y+gpde.y,gz=g0.z+gpde.z,L=.22/(Math.hypot(gx,gy,gz)+.8);gp[gi++]=x;gp[gi++]=y;gp[gi++]=z;gp[gi++]=x+gx*L;gp[gi++]=y+gy*L;gp[gi++]=z+gz*L;}fp3GradientLines.geometry.attributes.position.needsUpdate=true; }
+  const energyRms=Math.sqrt(energy/Math.max(1,n)), meanSpeed=speed/Math.max(1,n);
+  $("mFp3Energy").textContent=energyRms.toFixed(3); $("mFp3Speed").textContent=meanSpeed.toFixed(3);
+  if(fp3Frame%6===0) fp3PushChartSample(t, energyRms, meanSpeed);
   const trackIdx=Math.max(0,Math.min(n-1,+($("sFp3Track")?.value||0)));
   if(fp3InstMesh){
     fp3InstMesh.count=n;
@@ -4312,7 +4463,7 @@ function tick3D(now){
       stepFieldParticle3D(simDt);
     }
   }
-  if(mode3D === "f") renderer.render(scene,camera); else composer.render();
+  composer.render();
 }
 
 // Dock minimize/expand
@@ -4395,10 +4546,10 @@ function apply3DThemeAndPostFX(){
 
 function updatePostFX3D(){
   const enabled = $("chkBloom3D") ? $("chkBloom3D").checked : true;
-  const str = $("sBloomStr") ? Number($("sBloomStr").value) / 100 : 0.44;
-  const rad = $("sBloomRad") ? Number($("sBloomRad").value) / 100 : 0.42;
-  const thr = $("sBloomThr") ? Number($("sBloomThr").value) / 100 : 0.22;
-  const exp = $("sToneExp") ? Number($("sToneExp").value) / 100 : 1.14;
+  const str = $("sBloomStr") ? Number($("sBloomStr").value) / 100 : 0.08;
+  const rad = $("sBloomRad") ? Number($("sBloomRad").value) / 100 : 0.15;
+  const thr = $("sBloomThr") ? Number($("sBloomThr").value) / 100 : 0.78;
+  const exp = $("sToneExp") ? Number($("sToneExp").value) / 100 : 1.00;
   if($("vBloomStr")) $("vBloomStr").textContent = str.toFixed(2);
   if($("vBloomRad")) $("vBloomRad").textContent = rad.toFixed(2);
   if($("vBloomThr")) $("vBloomThr").textContent = thr.toFixed(2);
@@ -4416,10 +4567,10 @@ function updatePostFX3D(){
 
 function resetPostFX3D(){
   if($("chkBloom3D")) $("chkBloom3D").checked = true;
-  if($("sBloomStr")) $("sBloomStr").value = 44;
-  if($("sBloomRad")) $("sBloomRad").value = 42;
-  if($("sBloomThr")) $("sBloomThr").value = 22;
-  if($("sToneExp")) $("sToneExp").value = 114;
+  if($("sBloomStr")) $("sBloomStr").value = 8;
+  if($("sBloomRad")) $("sBloomRad").value = 15;
+  if($("sBloomThr")) $("sBloomThr").value = 78;
+  if($("sToneExp")) $("sToneExp").value = 100;
   updatePostFX3D();
   toast("3D Post-FX reset to defaults");
 }

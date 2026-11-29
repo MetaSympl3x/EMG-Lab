@@ -365,6 +365,8 @@ body.light-theme #fp3ColourKey{background:rgba(255,255,255,.88);border-color:rgb
 #stage3d canvas{display:block;width:100%;height:100%}
 #mode3dPill{display:none;max-width:min(360px,42vw)}
 #mode3dPill.show{display:flex}
+#labScenePill{gap:5px}
+#labSceneName{white-space:nowrap}
 #mode3dSel{width:100%;padding:3px 7px;font-size:8.6px;background:#0c121f;border:1px solid var(--line);border-radius:7px;color:#eef2ff}
 
 #dock3dWrap{
@@ -1128,6 +1130,11 @@ button.active-toggle{
         <option value="g">9 · 3D Tetrahedral Sheaf-PEPS &amp; Radial MERA (g)</option>
         <option value="f">10 · Field ↔ Particle Interaction Field (f)</option>
       </select>
+    </div>
+    <div class="glass-pill" id="labScenePill" title="Change the rendered laboratory environment">
+      <span id="labSceneName" style="font-size:8.5px;color:var(--teal);min-width:150px;text-align:center;letter-spacing:.08em;text-transform:uppercase">Charged Soliton Lab</span>
+      <button class="pb-btn" id="btnPrevLab" type="button" title="Previous simulation and laboratory">&#9664; PREV SIM</button>
+      <button class="pb-btn" id="btnNextLab" type="button" title="Next simulation and laboratory">NEXT SIM &#9654;</button>
     </div>
     <div class="glass-pill tb-scrubber" title="Scrub KKT ladder &amp; PEPS evolution frames (Space = play/pause, ←/→ = step)">
       <button class="pb-btn" id="btnPlay" type="button">Play</button>
@@ -2408,7 +2415,7 @@ function toggleWebmCapture(){
 
 $("btnExportPng").onclick = () => {
   if(activeView === "3d" && inited3D && composer){
-    if(window.bhReflectionTarget && window.bhReflectionCamera && window.bhReflectionPlane && mode3D === "a" && !window.bhReflectionSceneBusy){
+    if(window.bhReflectionTarget && window.bhReflectionCamera && window.bhReflectionPlane && !window.bhReflectionSceneBusy){
       window.bhReflectionSceneBusy = true;
       const rc = window.bhReflectionCamera;
       const py = window.bhReflectionPlane.position.y;
@@ -2418,7 +2425,7 @@ $("btnExportPng").onclick = () => {
       rc.up.set(camera.up.x, -camera.up.y, camera.up.z);
       rc.lookAt(rt);
       rc.near = camera.near; rc.far = camera.far;
-      rc.fov = camera.fov; rc.aspect = camera.aspect; rc.updateProjectionMatrix();
+      rc.fov = camera.fov; rc.aspect = 1.0; rc.updateProjectionMatrix();
       const wasVisible = window.bhReflectionPlane.visible;
       window.bhReflectionPlane.visible = false;
       const wasBg = scene.background;
@@ -3465,7 +3472,7 @@ function init3D(){
   clock3D = new THREE.Clock();
   const stage3dEl = $("stage3d");
   scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x040710, 0.025);
-  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120); camera.position.set(0, 2.8, 8.8);
+  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120); camera.position.set(4.55, 3.2, 8.8);
   renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25)); renderer.setClearColor(0x03060d, 1);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -3516,7 +3523,7 @@ function init3D(){
   });
   orbit = new THREE.OrbitControls(camera, renderer.domElement);
   orbit.enableDamping = true; orbit.dampingFactor = 0.05; orbit.minDistance = 4.2; orbit.maxDistance = 28.0;
-  camGoalPos = new THREE.Vector3(0, 2.8, 8.8); camGoalLook = new THREE.Vector3(0, 0, 0);
+  camGoalPos = new THREE.Vector3(6.6, 3.2, 8.8); camGoalLook = new THREE.Vector3(0, 0, 0);
   orbit.addEventListener("start", () => { camTrans = false; });
 
   if(typeof THREE.PMREMGenerator === "function"){
@@ -3570,14 +3577,35 @@ function init3D(){
   studioRimPanel.position.set(2.8, 4.8, -6.2);
   studioRimPanel.lookAt(0, 0, 0);
   scene.add(studioRimPanel);
-  const studioFloor = new THREE.Mesh(
-    new THREE.CircleGeometry(5.6, 96),
-    new THREE.MeshStandardMaterial({ color: 0x101923, metalness: 0.72, roughness: 0.24, transparent: true, opacity: 0.72 })
-  );
-  studioFloor.rotation.x = -Math.PI / 2;
-  studioFloor.position.y = -1.47;
-  studioFloor.renderOrder = 1;
-  scene.add(studioFloor);
+  // The main circular reflection plate is the ONLY large horizontal surface.
+  // It is the actual lab mirror/deck and receives the live reflected simulation.
+  // Keep all other lab decks/rings decorative and below/around this surface.
+  window.studioFloor = null;
+
+  window.labEnvironmentRoot = new THREE.Group();
+  window.labEnvironmentRoot.name = "ParticleLabEnvironment";
+  window.labEnvironmentRoot.position.y = -0.45;
+  scene.add(window.labEnvironmentRoot);
+
+  // These deck-only markings stay visible in the main view but are excluded from the live reflection.
+  window.getBaseReflectionDecor = function(){
+    const out=[];
+    const roots=[];
+    if(window.labEnvironmentRoot) roots.push(window.labEnvironmentRoot);
+    if(window.labSceneIndex > 0 && labScenes[window.labSceneIndex-1]?.group) roots.push(labScenes[window.labSceneIndex-1].group);
+    const planeY = window.bhReflectionPlane ? window.bhReflectionPlane.position.y : -1.45;
+    const cutoff = planeY + 0.16;
+    roots.forEach(root=>{
+      root.updateMatrixWorld(true);
+      root.traverse(o=>{
+        if(!o.visible || !o.geometry) return;
+        if(o.userData && o.userData.baseReflectionDecor){ out.push(o); return; }
+        const b = new THREE.Box3().setFromObject(o);
+        if(Number.isFinite(b.max.y) && b.max.y <= cutoff) out.push(o);
+      });
+    });
+    return out;
+  };
 
   // Sci-fi lab environment: the floor is a full test-deck rather than a plain mirror.
   // Everything here is lightweight emissive/low-poly geometry so it stays fast while
@@ -3592,7 +3620,8 @@ function init3D(){
     ring.rotation.x = Math.PI / 2;
     ring.position.y = -1.405 + i * 0.001;
     ring.material.opacity = i < 2 ? 0.95 : 0.48;
-    scene.add(ring);
+    ring.userData.baseReflectionDecor = true;
+    window.labEnvironmentRoot.add(ring);
   });
 
   // Radial calibration lines make the deck read as an actual instrument platform.
@@ -3604,7 +3633,8 @@ function init3D(){
   }
   radialGeo.setAttribute('position', new THREE.Float32BufferAttribute(radialPts,3));
   const radialLines = new THREE.LineSegments(radialGeo, new THREE.LineBasicMaterial({ color: 0x164e63, transparent: true, opacity: 0.5 }));
-  scene.add(radialLines);
+  radialLines.userData.baseReflectionDecor = true;
+  window.labEnvironmentRoot.add(radialLines);
 
   // Segmented illuminated deck rails.
   for(let i=0;i<12;i++){
@@ -3613,7 +3643,7 @@ function init3D(){
     rail.position.set(4.72*Math.cos(a),-1.36,4.72*Math.sin(a));
     rail.rotation.y = -a;
     rail.material.opacity = i%3===0 ? 0.7 : 0.55;
-    scene.add(rail);
+    window.labEnvironmentRoot.add(rail);
   }
 
   // Four low-poly containment pylons with glowing status bands.
@@ -3622,13 +3652,13 @@ function init3D(){
     const px=4.85*Math.cos(a), pz=4.85*Math.sin(a);
     const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.32,2.15,0.32), labDimMat.clone());
     pylon.position.set(px,-0.25,pz);
-    scene.add(pylon);
+    window.labEnvironmentRoot.add(pylon);
     const band = new THREE.Mesh(new THREE.BoxGeometry(0.37,0.055,0.37), i%2 ? labGlowMat.clone() : labWarmMat.clone());
     band.position.set(px,0.18,pz);
-    scene.add(band);
+    window.labEnvironmentRoot.add(band);
     const cap = new THREE.Mesh(new THREE.BoxGeometry(0.48,0.08,0.48), labDimMat.clone());
     cap.position.set(px,0.9,pz);
-    scene.add(cap);
+    window.labEnvironmentRoot.add(cap);
   }
 
   // Floating holographic calibration rings around the experiment.
@@ -3638,7 +3668,7 @@ function init3D(){
     holo.position.y = -0.25 + i*0.18;
     holo.material.opacity = 0.28;
     holo.renderOrder = 9;
-    scene.add(holo);
+    window.labEnvironmentRoot.add(holo);
   });
 
   // Back-wall lab panels: dark structural slabs plus thin luminous seams.
@@ -3646,11 +3676,11 @@ function init3D(){
   for(let i=-3;i<=3;i++){
     const panel = new THREE.Mesh(new THREE.BoxGeometry(1.65,4.8,0.18), wallMat.clone());
     panel.position.set(i*1.75,0.8,-6.8);
-    scene.add(panel);
+    window.labEnvironmentRoot.add(panel);
     const seam = new THREE.Mesh(new THREE.BoxGeometry(0.035,4.35,0.025), i===0 ? labWarmMat.clone() : labGlowMat.clone());
     seam.position.set(i*1.75+0.82,0.8,-6.69);
     seam.material.opacity = 0.38;
-    scene.add(seam);
+    window.labEnvironmentRoot.add(seam);
   }
 
   // Overhead gantry rails sell the scale of a real experimental chamber.
@@ -3658,28 +3688,215 @@ function init3D(){
   [[-5.6,4.7,0],[5.6,4.7,0],[0,4.7,-5.6]].forEach(([x,y,z],i)=>{
     const rail = new THREE.Mesh(new THREE.BoxGeometry(i===2?11.2:0.18,0.18,i===2?0.18:11.2), gantryMat);
     rail.position.set(x,y,z);
-    scene.add(rail);
+    window.labEnvironmentRoot.add(rail);
   });
   const overheadStrip = new THREE.Mesh(new THREE.BoxGeometry(4.6,0.035,0.12), labGlowMat.clone());
   overheadStrip.position.set(0,4.58,0);
   overheadStrip.material.opacity = 0.62;
-  scene.add(overheadStrip);
+  window.labEnvironmentRoot.add(overheadStrip);
 
   // Small floating readout plates, intentionally abstract so they don't look like fake UI.
   [[-4.5,2.0,-5.9],[4.5,1.6,-5.9]].forEach((pos,i)=>{
     const plate = new THREE.Mesh(new THREE.BoxGeometry(1.35,0.8,0.045), new THREE.MeshBasicMaterial({ color: i ? 0x10283a : 0x18202b, transparent:true, opacity:0.78, toneMapped:false }));
     plate.position.set(...pos);
-    scene.add(plate);
+    window.labEnvironmentRoot.add(plate);
     const edge = new THREE.Mesh(new THREE.BoxGeometry(1.12,0.025,0.02), i ? labGlowMat.clone() : labWarmMat.clone());
     edge.position.set(pos[0],pos[1]-0.27,pos[2]-0.03);
     edge.material.opacity=0.65;
-    scene.add(edge);
+    window.labEnvironmentRoot.add(edge);
   });
 
   gCorpuscle = new THREE.Group(); gPhoton = new THREE.Group(); gBH = new THREE.Group(); gKKT = new THREE.Group();
   gHodge = new THREE.Group(); gKontra = new THREE.Group(); gHalo = new THREE.Group(); gPEPS = new THREE.Group(); gFieldParticle = new THREE.Group();
   scene.add(gCorpuscle, gPhoton, gBH, gKKT, gHodge, gKontra, gHalo, gPEPS, gFieldParticle);
+
+  // Rendered laboratory environments. The scientific object/mode stays the same;
+  // this layer changes the physical facility around it.
+  const labMat = (hex, metal=0.65, rough=0.3) => new THREE.MeshStandardMaterial({color:hex, metalness:metal, roughness:rough});
+  const labEm = (hex, opacity=0.72) => new THREE.MeshBasicMaterial({color:hex, transparent:true, opacity, toneMapped:false});
+  const labScenes = [];
+  function makeLab(name, accent, accent2, build){
+    const g = new THREE.Group(); g.name = name; build(g, accent, accent2); g.position.y = -0.45; scene.add(g); labScenes.push({name, group:g}); return g;
+  }
+  function wallPanels(g, color, glow){
+    const wm=labMat(color,.88,.27), em=labEm(glow,.55);
+    for(let i=-4;i<=4;i++){
+      const p=new THREE.Mesh(new THREE.BoxGeometry(1.35,4.8,.22),wm); p.position.set(i*1.55,.75,-6.9); g.add(p);
+      const s=new THREE.Mesh(new THREE.BoxGeometry(.025,4.2,.025),em); s.position.set(i*1.55+.64,.75,-6.76); g.add(s);
+    }
+  }
+  function deck(g, accent, second, radius=5.8){
+    // No large deck surface: the shared reflection plate is the only floor/base.
+    [1.4,2.3,3.25,4.25,5.15].forEach((r,i)=>{const q=new THREE.Mesh(new THREE.TorusGeometry(r,.018+(i*.004),6,96),labEm(i%2?second:accent,.72));q.rotation.x=Math.PI/2;q.position.y=-1.38;g.add(q);});
+  }
+  function verticalRods(g, accent, n=6, rad=4.7){
+    for(let i=0;i<n;i++){const a=i*Math.PI*2/n; const rod=new THREE.Mesh(new THREE.CylinderGeometry(.055,.055,4.2,8),labMat(0x101c28,.85,.2));rod.position.set(rad*Math.cos(a),.55,rad*Math.sin(a));g.add(rod); const cap=new THREE.Mesh(new THREE.SphereGeometry(.11,8,8),labEm(accent,.9));cap.position.set(rod.position.x,2.7,rod.position.z);g.add(cap);}
+  }
+  makeLab('Field Lab',0x38bdf8,0x2dd4bf,(g,a,b)=>{
+    deck(g,a,b); wallPanels(g,0x07151e,a); verticalRods(g,a,8,4.9);
+    for(let i=0;i<5;i++){const r=new THREE.Mesh(new THREE.TorusGeometry(1.2+i*.62,.025,6,72),labEm(i%2?a:b,.65));r.rotation.y=Math.PI/2;r.rotation.x=.25+i*.08;r.position.y=.2+i*.12;g.add(r);}
+    const grid=new THREE.GridHelper(11,22, a,b); grid.position.y=-1.36; grid.material.transparent=true; grid.material.opacity=.22; g.add(grid);
+  });
+  makeLab('Quantum Lab',0xa78bfa,0x38bdf8,(g,a,b)=>{
+    deck(g,a,b); wallPanels(g,0x0b0b1a,a);
+    for(let i=0;i<6;i++){const x=(i-2.5)*1.8; const ring=new THREE.Mesh(new THREE.TorusGeometry(.7,.035,8,64),labEm(i%2?a:b,.78));ring.position.set(x,.7,-4.9);ring.rotation.x=Math.PI/2;g.add(ring); const stem=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,2.8,8),labEm(b,.55));stem.position.set(x,.2,-4.9);g.add(stem);}
+    for(let i=0;i<3;i++){const halo=new THREE.Mesh(new THREE.TorusGeometry(3.8+i*.5,.018,6,96),labEm(a,.34));halo.rotation.x=Math.PI/2;halo.position.y=i*.45-.4;g.add(halo);}
+  });
+  makeLab('Relativity Lab',0xffb45a,0xf43f5e,(g,a,b)=>{
+    deck(g,a,b); wallPanels(g,0x18100a,a);
+    for(let i=0;i<4;i++){const arc=new THREE.Mesh(new THREE.TorusGeometry(3.0+i*.48,.035,8,96,Math.PI*1.35),labEm(i%2?a:b,.7));arc.rotation.z=(i%2)*Math.PI;arc.rotation.x=.3;arc.position.y=.1+i*.3;g.add(arc);}
+    const axis=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,10,8),labEm(a,.55));axis.rotation.z=Math.PI/2;axis.position.y=-.2;g.add(axis);
+  });
+  makeLab('Cryogenic Lab',0x67e8f9,0x93c5fd,(g,a,b)=>{
+    deck(g,a,b); wallPanels(g,0x07131b,a);
+    for(let i=0;i<8;i++){const a0=i*Math.PI/4;const coil=new THREE.Mesh(new THREE.TorusGeometry(2.55,.028,6,80),labEm(i%2?a:b,.7));coil.rotation.x=Math.PI/2;coil.position.y=-1.0+i*.42;g.add(coil);}
+    for(let i=0;i<4;i++){const bar=new THREE.Mesh(new THREE.BoxGeometry(.14,4,.14),labEm(b,.5));bar.position.set((i-1.5)*1.7,0,-5.8);g.add(bar);}
+  });
+  makeLab('Topology Lab',0x4ade80,0xa78bfa,(g,a,b)=>{
+    deck(g,a,b); wallPanels(g,0x07150f,a);
+    for(let i=0;i<5;i++){const knot=new THREE.Mesh(new THREE.TorusKnotGeometry(1.0+i*.28,.07,96,12,2+i,3),labEm(i%2?a:b,.5));knot.position.set((i-2)*1.55,.15,-4.8);knot.rotation.x=i*.18;g.add(knot);}
+    for(let i=0;i<10;i++){const node=new THREE.Mesh(new THREE.IcosahedronGeometry(.09,1),labEm(i%2?a:b,.85));const an=i*Math.PI*2/10;node.position.set(4*Math.cos(an),.2+Math.sin(an)*1.1,4*Math.sin(an));g.add(node);}
+  });
+  labScenes.forEach(x=>x.group.visible=false);
+  window.labSceneIndex=0;
+
+  // The NEXT SIM control changes the actual scientific simulation, not just the room.
+  // Each regime gets a laboratory environment that matches the experiment.
+  const SIM_LAB_MAP = {
+    d: {lab:0, name:'Charged Soliton Lab'},
+    c: {lab:0, name:'Hadronic Shell Lab'},
+    b: {lab:1, name:'Photon / Wave Lab'},
+    a: {lab:3, name:'Relativity / Black Hole Lab'},
+    s: {lab:1, name:'KKT Field Lab'},
+    h: {lab:5, name:'Topology / Hodge Lab'},
+    k: {lab:4, name:'RF Cavity Lab'},
+    m: {lab:3, name:'Galactic BEC Lab'},
+    g: {lab:2, name:'Quantum Sheaf Lab'},
+    f: {lab:1, name:'Field ↔ Particle Lab'}
+  };
+  const SIM_ORDER = ['d','c','b','a','s','h','k','m','g','f'];
+  window.syncSimulationLab = function(mode){
+    const cfg=SIM_LAB_MAP[mode] || SIM_LAB_MAP.f;
+    window.setLabScene(cfg.lab);
+    const label=document.getElementById('labSceneName');
+    if(label) label.textContent=cfg.name;
+  };
+  window.nextSimulation = function(){
+    const i=Math.max(0,SIM_ORDER.indexOf(mode3D));
+    const next=SIM_ORDER[(i+1)%SIM_ORDER.length];
+    set3DMode(next);
+    window.syncSimulationLab(next);
+    toast('Simulation: '+(MODE3D_NOTES[next]?.[0] || next));
+  };
+  window.previousSimulation = function(){
+    const i=Math.max(0,SIM_ORDER.indexOf(mode3D));
+    const prev=SIM_ORDER[(i-1+SIM_ORDER.length)%SIM_ORDER.length];
+    set3DMode(prev);
+    window.syncSimulationLab(prev);
+    toast('Simulation: '+(MODE3D_NOTES[prev]?.[0] || prev));
+  };
+  // Automatically seat the active laboratory base against the actual simulation box.
+  // The simulation geometry is never moved; only the lab/base environment is repositioned.
+  
+window.keepSimulationAboveBase = function(){
+  const simGroups = [
+    window.gCorpuscle, window.gPhoton, window.gBH, window.gKKT, window.gHodge,
+    window.gKontra, window.gHalo, window.gPEPS, window.gFieldParticle
+  ].filter(Boolean);
+  const activeSim = simGroups.find(g => g.visible);
+  if(!activeSim || !window.bhReflectionPlane) return;
+
+  activeSim.updateMatrixWorld(true);
+  window.bhReflectionPlane.updateMatrixWorld(true);
+
+  const simBox = new THREE.Box3().setFromObject(activeSim);
+  const plateBox = new THREE.Box3().setFromObject(window.bhReflectionPlane);
+  if(!Number.isFinite(simBox.min.y) || !Number.isFinite(plateBox.max.y)) return;
+
+  // Keep the simulation enclosure 0.18 world units above the actual plate.
+  const gap = 0.18;
+  const lift = (plateBox.max.y + gap) - simBox.min.y;
+  if(lift > 0.001) activeSim.position.y += lift;
+};
+
+window.alignLabBaseToSimulation = function(){
+    const simGroups = [
+      window.gCorpuscle, window.gPhoton, window.gBH, window.gKKT, window.gHodge,
+      window.gKontra, window.gHalo, window.gPEPS, window.gFieldParticle
+    ].filter(Boolean);
+    const activeSim = simGroups.find(g => g.visible);
+    if(!activeSim) return;
+
+    if(!activeSim.userData.simulationScale20Applied){
+      activeSim.scale.multiplyScalar(0.8);
+      activeSim.userData.simulationScale20Applied = true;
+    }
+
+    activeSim.updateMatrixWorld(true);
+    let simBox = new THREE.Box3().setFromObject(activeSim);
+    if(!Number.isFinite(simBox.min.y)) return;
+
+    // The field-particle volumetric enclosure is a fixed 4.9-unit-high box.
+    // Include it explicitly because its geometry can be created after the first
+    // base-alignment pass and therefore may not be present in simBox yet.
+    if(window.fp3VolBoxMesh && window.fp3VolBoxMesh.visible){
+      window.fp3VolBoxMesh.updateMatrixWorld(true);
+      const volBox = new THREE.Box3().setFromObject(window.fp3VolBoxMesh);
+      if(Number.isFinite(volBox.min.y)) simBox.min.y = Math.min(simBox.min.y, volBox.min.y);
+    }
+
+    const clearance = 0.18;
+    const baseY = simBox.min.y - clearance;
+
+    if(window.bhReflectionPlane){
+      window.bhReflectionPlane.position.y = baseY;
+      window.bhReflectionPlane.updateMatrixWorld(true);
+    }
+
+    const targets = [];
+    if(window.labSceneIndex === 0 && window.labEnvironmentRoot) targets.push(window.labEnvironmentRoot);
+    if(window.labSceneIndex > 0 && labScenes[window.labSceneIndex-1]?.group) targets.push(labScenes[window.labSceneIndex-1].group);
+
+    targets.forEach(root => {
+      root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(root);
+      if(!Number.isFinite(box.min.y)) return;
+      root.position.y += baseY - box.min.y;
+    });
+  };
+
+  window.setLabScene = function(idx){
+    if(!labScenes.length) return;
+    window.labSceneIndex=(idx+labScenes.length)%labScenes.length;
+    const active=labScenes[window.labSceneIndex];
+    if(window.labEnvironmentRoot) window.labEnvironmentRoot.visible = window.labSceneIndex===0;
+    labScenes.forEach((x,i)=>x.group.visible=i===window.labSceneIndex-1);
+    // Re-seat the environment whenever the laboratory/simulation changes.
+    window.alignLabBaseToSimulation();
+    const label=document.getElementById('labSceneName'); if(label) label.textContent=active.name;
+    if(window.studioKey3D){
+      const profiles=[
+        [1.7,.95,1.1,0xffffff,0x4cc9ff,1.15],
+        [1.35,1.25,.7,0xbfefff,0x38bdf8,1.0],
+        [1.5,.8,1.35,0xd9c7ff,0x7dd3fc,1.0],
+        [1.15,.75,1.8,0xfff0d0,0xff7a45,1.0],
+        [1.25,1.15,.9,0xd8fbff,0x67e8f9,1.25],
+        [1.3,1.0,1.1,0xd8ffd9,0xa78bfa,1.05]
+      ];
+      const pr=profiles[window.labSceneIndex];
+      window.studioKey3D.intensity=pr[0]; window.studioFill3D.intensity=pr[1]; window.studioRim3D.intensity=pr[2];
+      window.studioKey3D.color.setHex(pr[3]); window.studioFill3D.color.setHex(pr[4]); window.studioRim3D.color.setHex(pr[3]);
+      window.studioTop3D.intensity=pr[5];
+    }
+  };
+  window.nextLabScene = function(){ window.setLabScene(window.labSceneIndex+1); };
+  document.getElementById('btnPrevLab')?.addEventListener('click', window.previousSimulation);
+  document.getElementById('btnNextLab')?.addEventListener('click', window.nextSimulation);
+  window.setLabScene(0);
+
   initFieldParticle3D();
+  // The simulation groups now exist, so perform the initial true auto-snap.
+  if(window.alignLabBaseToSimulation) window.alignLabBaseToSimulation();
 
   // Soliton Shells & Knot (d, c)
   zoneSpheres = [0.82, 1.65, 2.45, 3.25].map((r, i) => {
@@ -3961,10 +4178,11 @@ function init3D(){
   window.bhDiskMesh.renderOrder = 14; window.bhDiskMesh.frustumCulled = false;
   gBH.add(window.bhDiskMesh);
 
-  // Actual horizontal studio mirror. It renders a reflected view of the scene into a
+  // Actual circular studio mirror. It renders a reflected view of the scene into a
   // texture each frame, rather than using a decorative fake reflection.
+  // The reflection surface is intentionally circular to match the lab's main plate.
   window.bhReflectionPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(14.0, 10.0, 1, 1),
+    new THREE.CircleGeometry(5.6, 128),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, side: THREE.DoubleSide, toneMapped: false })
   );
   window.bhReflectionPlane.rotation.x = -Math.PI / 2;
@@ -3972,13 +4190,18 @@ function init3D(){
   window.bhReflectionPlane.renderOrder = 2;
   window.bhReflectionPlane.frustumCulled = false;
   window.bhReflectionPlane.userData = { kind: "bhReflectionPlane" };
-  gBH.add(window.bhReflectionPlane);
+  // Re-align now that the actual circular base/reflection plate exists.
+  // This applies the requested 40% additional drop to the real visible base.
+  if(window.alignLabBaseToSimulation) window.alignLabBaseToSimulation();
+  // Keep the physical mirror in the shared scene so every simulation can be reflected.
+  // The reflection pass renders the active simulation (including field particles) from the mirrored camera.
+  scene.add(window.bhReflectionPlane);
 
-  window.bhReflectionTarget = new THREE.WebGLRenderTarget(1024, 1024, {
+  window.bhReflectionTarget = new THREE.WebGLRenderTarget(1400, 1400, {
     minFilter: THREE.LinearFilter, maxFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false
   });
-  window.bhReflectionCamera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
+  window.bhReflectionCamera = new THREE.PerspectiveCamera(42, 1.0, 0.1, 120);
   window.bhReflectionSceneBusy = false;
   window.bhReflectionPlane.material.map = window.bhReflectionTarget.texture;
   window.bhReflectionPlane.material.needsUpdate = true;
@@ -4381,6 +4604,7 @@ function set3DMode(m){
   gCorpuscle.visible = (m === "d" || m === "c"); gPhoton.visible = (m === "b"); gBH.visible = (m === "a");
   gKKT.visible = (m === "s"); gHodge.visible = (m === "h"); gKontra.visible = (m === "k");
   gHalo.visible = (m === "m"); gPEPS.visible = (m === "g"); gFieldParticle.visible = (m === "f");
+  window.alignLabBaseToSimulation?.();
 
   $("ctl3dSoliton").classList.toggle("hidden", !(m === "d" || m === "c" || m === "s"));
   $("ctl3dBH").classList.toggle("hidden", m !== "a");
@@ -4392,6 +4616,7 @@ function set3DMode(m){
   const [st, nt] = MODE3D_NOTES[m];
   $("mode3dNote").innerHTML = `<div class="stratum">${st}</div><br>${nt}`;
   $("dock3dTitle").textContent = `3D Analytics · ${st}`;
+  if(window.syncSimulationLab && window.labSceneIndex !== undefined) window.syncSimulationLab(m);
 
   if(m === "d" || m === "c" || m === "s") select3DParticle(m === "c" ? "n" : (m === "d" ? "p" : sym3D));
   else if(m === "b"){
@@ -5621,7 +5846,7 @@ function initFieldParticle3D(){
   const pGeo=new THREE.BufferGeometry();
   pGeo.setAttribute("position",new THREE.BufferAttribute(fp3ParticlePos,3));
   pGeo.setAttribute("color",new THREE.BufferAttribute(fp3ParticleColors,3));
-  fp3ParticlePts=new THREE.Points(pGeo,new THREE.PointsMaterial({size:0.20,vertexColors:true,transparent:true,opacity:1,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending,sizeAttenuation:true}));
+  fp3ParticlePts=new THREE.Points(pGeo,new THREE.PointsMaterial({size:0.20,vertexColors:true,transparent:true,opacity:1,depthWrite:false,depthTest:true,blending:THREE.AdditiveBlending,sizeAttenuation:true}));
   fp3ParticlePts.frustumCulled=false;
   fp3ParticlePts.renderOrder=40;
   fp3ParticlePts.visible=false;
@@ -5829,8 +6054,15 @@ function stepFieldParticle3D(dt){
     const spdHalf=Math.hypot(p.vx,p.vy,p.vz);
     if(spdHalf>2.8){ const inv=2.8/spdHalf; p.vx*=inv; p.vy*=inv; p.vz*=inv; }
     p.x=Math.max(-3.15,Math.min(3.15,p.x+p.vx*dt));
-    p.y=Math.max(-2.55,Math.min(2.55,p.y+p.vy*dt));
+    p.y=Math.max(-2.25,Math.min(2.25,p.y+p.vy*dt));
     p.z=Math.max(-3.15,Math.min(3.15,p.z+p.vz*dt));
+    // Hard world-space floor: the moving particle cloud can never cross the actual mirror/base.
+    if(window.bhReflectionPlane && gFieldParticle){
+      const floorWorld = new THREE.Vector3(0, window.bhReflectionPlane.position.y + 0.14, 0);
+      gFieldParticle.worldToLocal(floorWorld);
+      const floorLocalY = floorWorld.y;
+      if(p.y < floorLocalY){ p.y = floorLocalY; if(p.vy < 0) p.vy = Math.abs(p.vy) * 0.35; }
+    }
   }
 
   // Evolve 3D Wave/Diffusion PDE perturbation grid (propagates wakes & Shift+Click pulses)
@@ -6486,7 +6718,7 @@ function updateOp3D(v){ op3D = v / 100; $("v3Op").textContent = `${v}%`; zoneSph
 function updateSpd3D(v){ spd3D = v / 100; $("v3Spd").textContent = `${spd3D.toFixed(1)}x`; }
 function setCamPreset(p){
   if(!inited3D) return;
-  if(p === "iso") camGoalPos.set(0, 2.8, 8.8); else if(p === "top") camGoalPos.set(0, 10.5, 0.01); else camGoalPos.set(0, 0.5, 2.8);
+  if(p === "iso") camGoalPos.set(6.6, 3.2, 8.8); else if(p === "top") camGoalPos.set(0, 10.5, 0.01); else camGoalPos.set(0, 0.5, 2.8);
   camGoalLook.set(0, 0, 0); camTrans = true;
 }
 function trigger3DPulse(){
@@ -6676,7 +6908,7 @@ function tick3D(now){
   // Update the horizontal studio mirror every frame. The reflection pass is kept
   // outside the composer so bloom/post-FX cannot recursively feed the mirror or make
   // the main black background shimmer.
-  if(mode3D === "a" && window.bhReflectionTarget && window.bhReflectionCamera && window.bhReflectionPlane && !window.bhReflectionSceneBusy){
+  if(window.bhReflectionTarget && window.bhReflectionCamera && window.bhReflectionPlane && !window.bhReflectionSceneBusy){
     window.bhReflectionSceneBusy = true;
     const rc = window.bhReflectionCamera;
     const py = window.bhReflectionPlane.position.y;
@@ -6685,9 +6917,12 @@ function tick3D(now){
     const rt = new THREE.Vector3(srcTarget.x, 2.0 * py - srcTarget.y, srcTarget.z);
     rc.up.set(camera.up.x, -camera.up.y, camera.up.z);
     rc.lookAt(rt);
-    rc.near = camera.near; rc.far = camera.far; rc.fov = camera.fov; rc.aspect = camera.aspect; rc.updateProjectionMatrix();
+    rc.near = camera.near; rc.far = camera.far; rc.fov = camera.fov; rc.aspect = 14.0 / 10.0; rc.updateProjectionMatrix();
     const wasVisible = window.bhReflectionPlane.visible;
     const oldFloor = window.studioFloor ? window.studioFloor.visible : true;
+    const baseReflectionDecor = window.getBaseReflectionDecor ? window.getBaseReflectionDecor() : [];
+    const baseDecorVisibility = baseReflectionDecor.map(o => o.visible);
+    baseReflectionDecor.forEach(o => { o.visible = false; });
     window.bhReflectionPlane.visible = false;
     if(window.studioFloor) window.studioFloor.visible = false;
     renderer.setRenderTarget(window.bhReflectionTarget);
@@ -6698,6 +6933,7 @@ function tick3D(now){
     renderer.setClearColor(isLightTheme() ? 0xf1f5f9 : 0x03060d, 1);
     if(window.studioFloor) window.studioFloor.visible = oldFloor;
     window.bhReflectionPlane.visible = wasVisible;
+    baseReflectionDecor.forEach((o,i) => { o.visible = baseDecorVisibility[i]; });
     window.bhReflectionSceneBusy = false;
   }
   composer.render();

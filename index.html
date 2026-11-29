@@ -4749,9 +4749,17 @@ function stepFieldParticle3D(dt){
     borisRotate3D(p, bx0, by0, bz0, halfDt);
     const spdHalf=Math.hypot(p.vx,p.vy,p.vz);
     if(spdHalf>2.8){ const inv=2.8/spdHalf; p.vx*=inv; p.vy*=inv; p.vz*=inv; }
-    p.x=Math.max(-3.15,Math.min(3.15,p.x+p.vx*dt));
-    p.y=Math.max(-2.55,Math.min(2.55,p.y+p.vy*dt));
-    p.z=Math.max(-3.15,Math.min(3.15,p.z+p.vz*dt));
+    // Hard-wall collision response: clamp position and reverse only the outward normal velocity.
+    // This prevents low-mass particles from repeatedly sticking to the X/Y/Z limits.
+    const restitution=0.55;
+    let nx=p.x+p.vx*dt, ny=p.y+p.vy*dt, nz=p.z+p.vz*dt;
+    if(nx>3.15){ nx=3.15; if(p.vx>0) p.vx=-Math.abs(p.vx)*restitution; }
+    else if(nx<-3.15){ nx=-3.15; if(p.vx<0) p.vx=Math.abs(p.vx)*restitution; }
+    if(ny>2.55){ ny=2.55; if(p.vy>0) p.vy=-Math.abs(p.vy)*restitution; }
+    else if(ny<-2.55){ ny=-2.55; if(p.vy<0) p.vy=Math.abs(p.vy)*restitution; }
+    if(nz>3.15){ nz=3.15; if(p.vz>0) p.vz=-Math.abs(p.vz)*restitution; }
+    else if(nz<-3.15){ nz=-3.15; if(p.vz<0) p.vz=Math.abs(p.vz)*restitution; }
+    p.x=nx; p.y=ny; p.z=nz;
   }
 
   // Evolve 3D Wave/Diffusion PDE perturbation grid (propagates wakes & Shift+Click pulses)

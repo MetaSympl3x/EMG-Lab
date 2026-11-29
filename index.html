@@ -4639,14 +4639,22 @@ function initFieldParticle3D(){
   fp3InitHodgeOverlay();
   resetFieldParticle3D();
 }
+function fp3SeededShuffle(a){
+  let x=0x9e3779b9;
+  for(let i=a.length-1;i>0;i--){
+    x=(Math.imul(x^0x6d2b79f5,1664525)+1013904223)|0;
+    const j=(x>>>0)%(i+1),t=a[i]; a[i]=a[j]; a[j]=t;
+  }
+  return a;
+}
 function resetFieldParticle3D(){
-  const n=Math.min(FP3_MAX_PARTICLES,fp3Num()),mode=fp3Mode(); fp3Particles=[]; fp3EMGStates=Array.from({length:n},(_,i)=>fp3EMGState(i)); fp3HodgeNextUpdate=0;
+  const n=Math.min(FP3_MAX_PARTICLES,fp3Num()),mode=fp3Mode(); fp3Particles=[]; fp3EMGStates=Array.from({length:n},(_,i)=>fp3EMGState(i)); const fp3Charges=fp3SeededShuffle(fp3EMGStates.map(e=>Number.isFinite(e.qx)?Math.sign(e.qx):0)); fp3HodgeNextUpdate=0;
   fp3PdeU.fill(0); fp3PdeV.fill(0); fp3PdeNext.fill(0);
   fp3Hist.labels.length=0; fp3Hist.energy.length=0; fp3Hist.speed.length=0; fp3Hist.exact.length=0; fp3Hist.coexact.length=0; fp3Hist.harmonic.length=0;
   for(let i=0;i<n;i++){
     const a=2*Math.PI*((i*0.6180339887)%1), r=.55+2.05*(((i*0.3819660113)%1)**.7), emg=fp3EMGStates[i];
     const x=Math.cos(a)*r*.78, y=(.5-((i*0.754877666)%1))*3.0, z=Math.sin(a)*r*.78, vTan=fp3Preset==="vortex"?.55/Math.max(.6,r):.12;
-    fp3Particles.push({x,y,z,vx:-Math.sin(a)*vTan,vy:0,vz:Math.cos(a)*vTan,ax:0,ay:0,az:0,q:mode==="probe"?.8:(emg.qx||(i%2?1:-1)),mass:Math.max(.25,Math.log1p(Math.abs(emg.mev))),hex:fp3ParticleHex(mode,emg.qx),trail:[[x,y,z]]});
+    fp3Particles.push({x,y,z,vx:-Math.sin(a)*vTan,vy:0,vz:Math.cos(a)*vTan,ax:0,ay:0,az:0,q:mode==="probe"?.8:fp3Charges[i],mass:Math.max(.25,Math.log1p(Math.abs(emg.mev))),hex:fp3ParticleHex(mode,mode==="probe"?.8:fp3Charges[i]),trail:[[x,y,z]]});
   }
   const trackIdx0=Math.max(0,Math.min(n-1,+($("sFp3Track")?.value||0)));
   if(fp3InstMesh){

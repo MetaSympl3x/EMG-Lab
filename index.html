@@ -1649,7 +1649,7 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
             <option value="source">Active Source</option>
           </select>
         </div>
-        <div class="ctl"><label>Particles <output id="vFp3Count">72</output></label><input type="range" id="sFp3Count" min="8" max="360" step="4" value="72" oninput="resetFieldParticle3D()"></div>
+        <div class="ctl"><label>Particles <output id="vFp3Count">72</output></label><input type="range" id="sFp3Count" min="8" max="2000" step="8" value="72" oninput="resetFieldParticle3D()"></div>
         <div class="ctl"><label>Field Strength <output id="vFp3Field">1.0</output></label><input type="range" id="sFp3Field" min="0.2" max="2.5" step="0.1" value="1.0" oninput="updateFieldParticle3DControls()"></div>
         <div class="ctl"><label>Coupling <output id="vFp3Couple">0.65</output></label><input type="range" id="sFp3Couple" min="0" max="1" step="0.05" value="0.65" oninput="updateFieldParticle3DControls()"></div>
         <div class="ctl"><label>Particle Interaction <output id="vFp3Interact">0.35</output></label><input type="range" id="sFp3Interact" min="0" max="1" step="0.05" value="0.35" oninput="updateFieldParticle3DControls()"></div>
@@ -1702,6 +1702,7 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
         <div class="ht-pill">Total H<b id="mFp3HamTot">—</b></div>
         <div class="ht-pill">ΔH / H₀<b id="mFp3HamDrift">—</b></div>
         <div class="ht-pill">Field E<sub>KG</sub><b id="mFp3FieldKG">—</b></div>
+        <div class="ht-pill">PDE Backend<b id="mFp3Backend">WebGL2 FBO</b></div>
       </div>
       <div style="font-size:8px;line-height:1.35;color:var(--mut);padding:3px 0">Hotkeys: <b>P</b> Pause · <b>F</b> Follow · <b>M</b> Mid-Plane · <b>H</b> Hodge · <b>Shift+Click</b> Wavepacket.</div>
     </div>
@@ -3464,8 +3465,45 @@ function init3D(){
     new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-4, 0, 0), new THREE.Vector3(4, 0, 0)]), new THREE.LineBasicMaterial({ color: 0x64748b }))
   );
 
-  // Regular BH (a)
-  bhGrid = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 7.2, 42, 42), new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x047857, wireframe: true, side: THREE.DoubleSide, emissiveIntensity: 0.55 })); bhGrid.rotation.x = -Math.PI / 2;
+  // Regular BH (a) — GPU Vertex-Shader Embedding Funnel
+  window.bhShaderUniforms = {
+    uTime: { value: 0 },
+    uAmp: { value: 1.05 },
+    uKWave: { value: 2.2 },
+    uOmega: { value: 5.5 },
+    uEnvW: { value: 2.8 },
+    uBoost: { value: 1.0 },
+    uRMin: { value: R_MIN }
+  };
+  const bhMat = new THREE.ShaderMaterial({
+    uniforms: window.bhShaderUniforms,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.82,
+    vertexShader: `
+      uniform float uTime, uAmp, uKWave, uOmega, uEnvW, uBoost, uRMin;
+      varying float vRadial;
+      void main(){
+        vec3 pos = position;
+        float r = length(pos.xy) + 1e-6;
+        vRadial = r;
+        float well = r < uRMin
+          ? -0.42 * uAmp * pow(r / uRMin, 2.0)
+          : -0.55 * uAmp * (1.0 - exp(-(r - uRMin) * 0.85)) - 0.42 * uAmp;
+        pos.z = well + 0.14 * uAmp * uBoost * sin(uKWave * r - uOmega * uTime) * exp(-r / max(0.25, uEnvW));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying float vRadial;
+      void main(){
+        float t = clamp(vRadial / 3.6, 0.0, 1.0);
+        vec3 col = mix(vec3(0.98, 0.75, 0.14), vec3(0.06, 0.73, 0.51), smoothstep(0.05, 0.55, t));
+        gl_FragColor = vec4(col, 0.86);
+      }
+    `
+  });
+  bhGrid = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 7.2, 64, 64), bhMat); bhGrid.rotation.x = -Math.PI / 2;
   echoRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.48, 48), new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85, side: THREE.DoubleSide })); echoRing.rotation.x = -Math.PI / 2;
   gBH.add(bhGrid, new THREE.LineSegments(new THREE.WireframeGeometry(new THREE.SphereGeometry(R_MIN, 16, 12)), new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.7 })), new THREE.LineSegments(new THREE.WireframeGeometry(new THREE.SphereGeometry(R_PS, 18, 12)), new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.42 })), echoRing);
   // 3D RK4 Null Geodesics in Hayward Regular Metric f(r) = 1 - 2Mr^2 / (r^3 + 2 l^2 M)
@@ -3512,8 +3550,50 @@ function init3D(){
     gBH.add(geoGrp);
   })();
 
-  // KKT Funnel (s)
-  kktGrid = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 6.4, 46, 46), new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, wireframe: true, side: THREE.DoubleSide, emissiveIntensity: 0.55 })); kktGrid.rotation.x = -Math.PI / 2;
+  // KKT Funnel (s) — GPU Vertex-Shader Radial Profile φ(r) via 1D DataTexture
+  const kktPhiTexData = new Uint8Array(128 * 4);
+  for(let i = 0; i < 128; i++){
+    const v = Math.round(Math.sin(0.5 * Math.PI * (i / 127)) * 255);
+    kktPhiTexData[i*4] = v; kktPhiTexData[i*4+1] = v; kktPhiTexData[i*4+2] = v; kktPhiTexData[i*4+3] = 255;
+  }
+  const kktPhiTex = new THREE.DataTexture(kktPhiTexData, 128, 1, THREE.RGBAFormat);
+  kktPhiTex.minFilter = THREE.LinearFilter; kktPhiTex.magFilter = THREE.LinearFilter;
+  kktPhiTex.needsUpdate = true;
+  window.kktShaderUniforms = {
+    uPhiTex: { value: kktPhiTex },
+    uPhiData: kktPhiTexData,
+    uLastFrame: -1,
+    uTime: { value: 0 },
+    uAmp: { value: 1.05 },
+    uBoost: { value: 1.0 }
+  };
+  const kktMat = new THREE.ShaderMaterial({
+    uniforms: window.kktShaderUniforms,
+    wireframe: true,
+    transparent: true,
+    vertexShader: `
+      uniform sampler2D uPhiTex;
+      uniform float uTime, uAmp, uBoost;
+      varying float vPhi;
+      void main(){
+        vec3 pos = position;
+        float r = length(pos.xy);
+        float u = clamp(r / 3.2, 0.0, 1.0);
+        float phi = texture2D(uPhiTex, vec2(u, 0.5)).r;
+        vPhi = phi;
+        pos.z = -1.7 * uAmp * (1.0 - phi) + 0.04 * uBoost * sin(r * 4.5 - uTime * 2.5);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying float vPhi;
+      void main(){
+        vec3 col = mix(vec3(0.22, 0.74, 0.97), vec3(0.18, 0.83, 0.75), vPhi);
+        gl_FragColor = vec4(col, 0.88);
+      }
+    `
+  });
+  kktGrid = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 6.4, 64, 64), kktMat); kktGrid.rotation.x = -Math.PI / 2;
   gKKT.add(kktGrid, new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 16), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.5 })));
 
   // Kontrabarie (k)
@@ -3827,7 +3907,7 @@ function stageParticle3D(sym){
 
 
 // --- MAIN 3D FIELD ↔ PARTICLE DYNAMICS ---
-const FP3_GRID = 16, FP3_PARTICLE_DEFAULT = 72, FP3_MAX_PARTICLES = 360, FP3_TRAIL_LEN = 20;
+const FP3_GRID = 16, FP3_PARTICLE_DEFAULT = 72, FP3_MAX_PARTICLES = 2000, FP3_TRAIL_LEN = 20;
 const FP3_PDE_N = FP3_GRID * FP3_GRID * FP3_GRID;
 let fp3Preset = "waves", fp3Particles = [], fp3FieldPts = null, fp3FieldColors = null, fp3TrailLines = null, fp3TrailColors = null, fp3GradientLines = null, fp3FieldValues = null, fp3MathGroup = null, fp3GradArrow = null, fp3ForceArrow = null, fp3VelArrow = null, fp3HodgeExactLines = null, fp3HodgeCoexactLines = null, fp3HodgeHarmonicLines = null, fp3HodgeExactArrow = null, fp3HodgeCoexactArrow = null, fp3HodgeHarmonicArrow = null, fp3HodgeVisible = false, fp3HodgePulseAt = 0;
 let fp3InstMesh = null, fp3ParticlePts = null, fp3ParticlePos = null, fp3ParticleColors = null, fp3TrackRing = null, fp3Paused = false, fp3ShockAmp = 0, fp3ShockR = 0, fp3SimTime = 0;
@@ -3967,6 +4047,197 @@ function fp3ComputeFieldEnergyKG(){
     }
   }
   return E;
+}
+// --- WebGL2 Float32 Ping-Pong FBO 3D Nonlinear Klein-Gordon / Proca PDE Engine ---
+let fp3GpuPde = null;
+function fp3InitGpuPde(){
+  if(fp3GpuPde !== null) return fp3GpuPde;
+  if(!renderer || !renderer.capabilities || !renderer.capabilities.isWebGL2){
+    fp3GpuPde = false; return false;
+  }
+  const gl = renderer.getContext();
+  if(!gl.getExtension("EXT_color_buffer_float")){
+    fp3GpuPde = false; return false;
+  }
+  // Pack 16x16x16 3D grid as 4x4 z-slices into a 64x64 RGBA32F texture (R = u, G = v)
+  const N = FP3_GRID, tiles = 4, W = N * tiles, H = N * tiles;
+  const vsSrc = `#version 300 es
+    in vec2 aPos;
+    void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }
+  `;
+  const fsSrc = `#version 300 es
+    precision highp float;
+    uniform sampler2D uState;
+    uniform float uHdt, uC2, uM2, uLam, uInvDx2, uInvDy2, uInvDz2, uBaseDamp, uSigmaMax;
+    out vec4 outColor;
+
+    vec2 sampleGrid(int ix, int iy, int iz){
+      if(ix <= 0 || ix >= 15 || iy <= 0 || iy >= 15 || iz <= 0 || iz >= 15) return vec2(0.0);
+      int tx = iz & 3;
+      int ty = iz >> 2;
+      return texelFetch(uState, ivec2(tx * 16 + ix, ty * 16 + iy), 0).rg;
+    }
+
+    void main(){
+      ivec2 fc = ivec2(gl_FragCoord.xy);
+      int tx = fc.x >> 4, ty = fc.y >> 4;
+      int ix = fc.x & 15, iy = fc.y & 15, iz = (ty << 2) | tx;
+      if(ix == 0 || ix == 15 || iy == 0 || iy == 15 || iz == 0 || iz == 15){
+        outColor = vec4(0.0);
+        return;
+      }
+      vec2 cur = sampleGrid(ix, iy, iz);
+      float u0 = cur.r, v0 = cur.g;
+
+      float d2x = (ix >= 2 && ix <= 13)
+        ? (-sampleGrid(ix-2,iy,iz).r + 16.0*sampleGrid(ix-1,iy,iz).r - 30.0*u0 + 16.0*sampleGrid(ix+1,iy,iz).r - sampleGrid(ix+2,iy,iz).r) * (uInvDx2 / 12.0)
+        : (sampleGrid(ix-1,iy,iz).r + sampleGrid(ix+1,iy,iz).r - 2.0*u0) * uInvDx2;
+      float d2y = (iy >= 2 && iy <= 13)
+        ? (-sampleGrid(ix,iy-2,iz).r + 16.0*sampleGrid(ix,iy-1,iz).r - 30.0*u0 + 16.0*sampleGrid(ix,iy+1,iz).r - sampleGrid(ix,iy+2,iz).r) * (uInvDy2 / 12.0)
+        : (sampleGrid(ix,iy-1,iz).r + sampleGrid(ix,iy+1,iz).r - 2.0*u0) * uInvDy2;
+      float d2z = (iz >= 2 && iz <= 13)
+        ? (-sampleGrid(ix,iy,iz-2).r + 16.0*sampleGrid(ix,iy,iz-1).r - 30.0*u0 + 16.0*sampleGrid(ix,iy,iz+1).r - sampleGrid(ix,iy,iz+2).r) * (uInvDz2 / 12.0)
+        : (sampleGrid(ix,iy,iz-1).r + sampleGrid(ix,iy,iz+1).r - 2.0*u0) * uInvDz2;
+
+      float uc = clamp(u0, -2.5, 2.5);
+      float acc = uC2 * (d2x + d2y + d2z) - uM2 * u0 - uLam * uc * uc * u0;
+
+      int dxW = min(ix, 15 - ix), dyW = min(iy, 15 - iy), dzW = min(iz, 15 - iz);
+      float sx = dxW <= 2 ? pow(float(3 - dxW) / 3.0, 2.0) : 0.0;
+      float sy = dyW <= 2 ? pow(float(3 - dyW) / 3.0, 2.0) : 0.0;
+      float sz = dzW <= 2 ? pow(float(3 - dzW) / 3.0, 2.0) : 0.0;
+      float pmlS = sx + sy + sz;
+      float sigma = uBaseDamp + uSigmaMax * pmlS;
+
+      float vNew = sigma > 0.0 ? (v0 + acc * uHdt) * exp(-sigma * uHdt) : (v0 + acc * uHdt);
+      float uNew = (u0 + vNew * uHdt) * ((pmlS > 0.0 && uSigmaMax > 0.0) ? exp(-0.35 * uSigmaMax * pmlS * uHdt) : 1.0);
+      outColor = vec4(uNew, vNew, 0.0, 1.0);
+    }
+  `;
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if(!gl.getShaderParameter(sh, gl.COMPILE_STATUS)){ console.warn("GPGPU shader error:", gl.getShaderInfoLog(sh)); return null; }
+    return sh;
+  };
+  const vs = compile(gl.VERTEX_SHADER, vsSrc), fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+  if(!vs || !fs){ fp3GpuPde = false; return false; }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+  if(!gl.getProgramParameter(prog, gl.LINK_STATUS)){ fp3GpuPde = false; return false; }
+
+  const makeTexFbo = () => {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, W, H, 0, gl.RGBA, gl.FLOAT, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo };
+  };
+  const ping = makeTexFbo(), pong = makeTexFbo();
+  const quadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, "aPos");
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+  fp3GpuPde = {
+    gl, prog, ping, pong, quadBuf, aPos, W, H,
+    packBuf: new Float32Array(W * H * 4),
+    locs: {
+      uState: gl.getUniformLocation(prog, "uState"),
+      uHdt: gl.getUniformLocation(prog, "uHdt"),
+      uC2: gl.getUniformLocation(prog, "uC2"),
+      uM2: gl.getUniformLocation(prog, "uM2"),
+      uLam: gl.getUniformLocation(prog, "uLam"),
+      uInvDx2: gl.getUniformLocation(prog, "uInvDx2"),
+      uInvDy2: gl.getUniformLocation(prog, "uInvDy2"),
+      uInvDz2: gl.getUniformLocation(prog, "uInvDz2"),
+      uBaseDamp: gl.getUniformLocation(prog, "uBaseDamp"),
+      uSigmaMax: gl.getUniformLocation(prog, "uSigmaMax")
+    }
+  };
+  return fp3GpuPde;
+}
+function fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseDamp, sigmaMax){
+  const gpu = fp3InitGpuPde();
+  if(!gpu) return false;
+  const { gl, prog, ping, pong, quadBuf, aPos, W, H, packBuf, locs } = gpu;
+  const N = FP3_GRID, N2 = N * N;
+  // Pack fp3PdeU & fp3PdeV into 64x64 RGBA32F buffer
+  for(let iz = 0; iz < N; iz++){
+    const tx = iz & 3, ty = iz >> 2, zOff = iz * N2;
+    for(let iy = 0; iy < N; iy++){
+      const yOff = zOff + iy * N, rowBase = ((ty * N + iy) * W + tx * N) * 4;
+      for(let ix = 0; ix < N; ix++){
+        const i = yOff + ix, o = rowBase + ix * 4;
+        packBuf[o] = fp3PdeU[i]; packBuf[o+1] = fp3PdeV[i]; packBuf[o+2] = 0; packBuf[o+3] = 1;
+      }
+    }
+  }
+  const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  const prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
+  const prevVp = gl.getParameter(gl.VIEWPORT);
+  const prevBlend = gl.isEnabled(gl.BLEND);
+  const prevDepth = gl.isEnabled(gl.DEPTH_TEST);
+  const prevScissor = gl.isEnabled(gl.SCISSOR_TEST);
+  if(prevBlend) gl.disable(gl.BLEND);
+  if(prevDepth) gl.disable(gl.DEPTH_TEST);
+  if(prevScissor) gl.disable(gl.SCISSOR_TEST);
+
+  gl.viewport(0, 0, W, H);
+  gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, ping.tex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.FLOAT, packBuf);
+
+  gl.uniform1i(locs.uState, 0);
+  gl.uniform1f(locs.uHdt, hdt); gl.uniform1f(locs.uC2, c2); gl.uniform1f(locs.uM2, m2); gl.uniform1f(locs.uLam, lam);
+  gl.uniform1f(locs.uInvDx2, invDx2); gl.uniform1f(locs.uInvDy2, invDy2); gl.uniform1f(locs.uInvDz2, invDz2);
+  gl.uniform1f(locs.uBaseDamp, baseDamp); gl.uniform1f(locs.uSigmaMax, sigmaMax);
+
+  let src = ping, dst = pong;
+  const usedGpu = fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseDamp, sigmaMax);
+  if($("mFp3Backend")) $("mFp3Backend").textContent = usedGpu ? "WebGL2 FBO" : "CPU 4th-Ord";
+  if(usedGpu) return;
+  for(let s = 0; s < subSteps; s++){
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
+    gl.bindTexture(gl.TEXTURE_2D, src.tex);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const tmp = src; src = dst; dst = tmp;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, src.fbo);
+  gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, packBuf);
+
+  // Unpack back to fp3PdeU & fp3PdeV
+  for(let iz = 0; iz < N; iz++){
+    const tx = iz & 3, ty = iz >> 2, zOff = iz * N2;
+    for(let iy = 0; iy < N; iy++){
+      const yOff = zOff + iy * N, rowBase = ((ty * N + iy) * W + tx * N) * 4;
+      for(let ix = 0; ix < N; ix++){
+        const i = yOff + ix, o = rowBase + ix * 4;
+        fp3PdeU[i] = packBuf[o]; fp3PdeV[i] = packBuf[o+1];
+      }
+    }
+  }
+  // Restore Three.js WebGL state cleanly
+  gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
+  if(prevProg) gl.useProgram(prevProg);
+  if(prevVp) gl.viewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+  if(prevBlend) gl.enable(gl.BLEND);
+  if(prevDepth) gl.enable(gl.DEPTH_TEST);
+  if(prevScissor) gl.enable(gl.SCISSOR_TEST);
+  renderer.resetState();
+  return true;
 }
 function fp3StepPde(dt, srcs, sourceStrength, coupling){
   // 4th-order 13-point anisotropic Nonlinear Klein-Gordon / Proca PDE:
@@ -5082,24 +5353,30 @@ function tick3D(now){
     }
     ep.needsUpdate = true; bp.needsUpdate = true;
   } else if(mode3D === "a"){
-    const gp = bhGrid.geometry.attributes.position, { kWave, omega, amp, envWidth } = phase3D;
-    for(let i = 0; i < gp.count; i++){
-      const x = gp.getX(i), y = gp.getY(i), r = Math.hypot(x, y) + 1e-6;
-      const well = r < R_MIN ? -0.42 * amp * ((r / R_MIN) ** 2) : -0.55 * amp * (1 - Math.exp(-(r - R_MIN) * 0.85)) - 0.42 * amp;
-      gp.setZ(i, well + 0.14 * amp * boost * Math.sin(kWave * r - omega * elapsed) * Math.exp(-r / envWidth));
+    if(window.bhShaderUniforms){
+      const u = window.bhShaderUniforms;
+      u.uTime.value = elapsed; u.uAmp.value = phase3D.amp; u.uKWave.value = phase3D.kWave;
+      u.uOmega.value = phase3D.omega; u.uEnvW.value = phase3D.envWidth; u.uBoost.value = boost;
     }
-    gp.needsUpdate = true;
     const ep = (elapsed * 0.65 * boost) % 2, eR = ep < 1 ? R_MIN + (R_PS - R_MIN) * ep : R_PS - (R_PS - R_MIN) * (ep - 1);
     echoRing.scale.setScalar(eR / R_MIN);
   } else if(mode3D === "s"){
-    const frB = DATA?.panel_b?.frames?.[Math.min(pbState.frame, (DATA?.panel_b?.frames?.length||1)-1)];
-    if(frB?.phi?.length){
-      const sp = kktGrid.geometry.attributes.position, nP = frB.phi.length;
-      for(let i = 0; i < sp.count; i++){
-        const r = Math.hypot(sp.getX(i), sp.getY(i)), idx = Math.min(nP - 1, Math.floor(Math.min(1, r / 3.2) * (nP - 1)));
-        sp.setZ(i, -1.7 * phase3D.amp * (1 - frB.phi[idx]) + 0.04 * boost * Math.sin(r * 4.5 - elapsed * 2.5));
+    if(window.kktShaderUniforms){
+      const u = window.kktShaderUniforms;
+      u.uTime.value = elapsed; u.uAmp.value = phase3D.amp; u.uBoost.value = boost;
+      const fIdx = Math.min(pbState.frame, (DATA?.panel_b?.frames?.length || 1) - 1);
+      const frB = DATA?.panel_b?.frames?.[fIdx];
+      if(frB?.phi?.length && u.uLastFrame !== fIdx){
+        u.uLastFrame = fIdx;
+        const nP = frB.phi.length, dArr = u.uPhiData;
+        for(let i = 0; i < 128; i++){
+          const posF = (i / 127) * (nP - 1), i0 = posF | 0, i1 = Math.min(nP - 1, i0 + 1), t = posF - i0;
+          const val = frB.phi[i0] * (1 - t) + frB.phi[i1] * t;
+          const b = Math.max(0, Math.min(255, Math.round(val * 255)));
+          dArr[i*4] = b; dArr[i*4+1] = b; dArr[i*4+2] = b; dArr[i*4+3] = 255;
+        }
+        u.uPhiTex.value.needsUpdate = true;
       }
-      sp.needsUpdate = true;
     }
   } else if(mode3D === "h"){ gHodge.rotation.y += dt * 0.35 * boost; gHodge.rotation.x = Math.sin(elapsed * 0.45) * 0.18; }
   else if(mode3D === "k"){ pTube.rotation.x += dt * 3.2 * boost; kCav.rotation.x -= dt * 0.25; kThrust.position.x = 0.14 * boost * Math.sin(elapsed * 5); }
@@ -7130,14 +7407,143 @@ function drawSheafLab(t){
   `;
 }
 
-// --- LAB 3: QUANTUM HODGE ALGORITHM (LGZ QPE BETTI NUMBER ESTIMATOR) ---
+// --- LAB 3: EXACT m-QUBIT STATEVECTOR QPE + INVERSE QFT ON SIMPLICIAL DIRAC OPERATOR ---
 const QPE_COMPLEXES = {
-  ring6:      { name: "6-Vertex Ring",      V:6,  E:6,  F:0, b0:1, b1:1, b2:0, lamMin: 1.000 },
-  fig8:       { name: "Figure-8 Wedge",     V:5,  E:6,  F:0, b0:1, b1:2, b2:0, lamMin: 1.382 },
-  hollow_tet: { name: "Hollow Tetrahedron", V:4,  E:6,  F:4, b0:1, b1:0, b2:1, lamMin: 4.000 },
-  solid_tet:  { name: "Filled Tetrahedron", V:4,  E:6,  F:4, b0:1, b1:0, b2:0, lamMin: 4.000 },
-  emg16:      { name: "EMG 16-Complex",     V:16, E:36, F:20,b0:1, b1:1, b2:0, lamMin: 1.098 }
+  ring6: {
+    name: "6-Vertex Ring",
+    V: 6, edges: [[0,1],[1,2],[2,3],[3,4],[4,5],[5,0]], faces: []
+  },
+  fig8: {
+    name: "Figure-8 Wedge",
+    V: 5, edges: [[0,1],[1,2],[0,2],[2,3],[3,4],[2,4]], faces: []
+  },
+  hollow_tet: {
+    name: "Hollow Tetrahedron S²",
+    V: 4, edges: [[0,1],[0,2],[0,3],[1,2],[1,3],[2,3]], faces: [[0,1,2],[0,1,3],[0,2,3],[1,2,3]]
+  },
+  solid_tet: {
+    name: "Filled Tetrahedron B³",
+    V: 4, edges: [[0,1],[0,2],[0,3],[1,2],[1,3],[2,3]], faces: [[0,1,2],[0,1,3],[0,2,3],[1,2,3]], hasTet: true
+  },
+  emg16: {
+    name: "EMG 16-Complex",
+    V: 16,
+    edges: (() => {
+      const s = new Set(), out = [];
+      const add = (u, v) => { const a = Math.min(u,v), b = Math.max(u,v), k = `${a}_${b}`; if(!s.has(k)){ s.add(k); out.push([a,b]); } };
+      for(let i = 0; i < 16; i++){ add(i, (i+1)%16); add(i, (i+2)%16); if(i%4===0) add(i, (i+4)%16); }
+      return out.sort((a,b) => a[0]-b[0] || a[1]-b[1]);
+    })(),
+    faces: (() => {
+      const s = new Set(), out = [];
+      const addE = (u, v) => s.add(`${Math.min(u,v)}_${Math.max(u,v)}`);
+      for(let i = 0; i < 16; i++){ addE(i, (i+1)%16); addE(i, (i+2)%16); if(i%4===0) addE(i, (i+4)%16); }
+      for(let i = 0; i < 16; i++) for(let j = i+1; j < 16; j++) if(s.has(`${i}_${j}`))
+        for(let k = j+1; k < 16; k++) if(s.has(`${i}_${k}`) && s.has(`${j}_${k}`)) out.push([i,j,k]);
+      return out;
+    })()
+  }
 };
+
+function jacobiSymmetricEigen(M_in){
+  const n = M_in.length;
+  const M = Array.from({length: n}, (_, i) => Float64Array.from(M_in[i]));
+  for(let sweep = 0; sweep < 55; sweep++){
+    let maxOff = 0;
+    for(let p = 0; p < n - 1; p++){
+      for(let q = p + 1; q < n; q++){
+        const apq = M[p][q];
+        if(Math.abs(apq) < 1e-12) continue;
+        if(Math.abs(apq) > maxOff) maxOff = Math.abs(apq);
+        const tau = (M[q][q] - M[p][p]) / (2.0 * apq);
+        const t = (tau >= 0 ? 1.0 : -1.0) / (Math.abs(tau) + Math.sqrt(1.0 + tau * tau));
+        const c = 1.0 / Math.sqrt(1.0 + t * t), s = t * c;
+        for(let k = 0; k < n; k++){
+          if(k !== p && k !== q){
+            const mkp = M[k][p], mkq = M[k][q];
+            M[k][p] = M[p][k] = c * mkp - s * mkq;
+            M[k][q] = M[q][k] = s * mkp + c * mkq;
+          }
+        }
+        const app = M[p][p], aqq = M[q][q];
+        M[p][p] = c*c*app - 2*s*c*apq + s*s*aqq;
+        M[q][q] = s*s*app + 2*s*c*apq + c*c*aqq;
+        M[p][q] = M[q][p] = 0.0;
+      }
+    }
+    if(maxOff < 1e-12) break;
+  }
+  return Float64Array.from({length: n}, (_, i) => M[i][i]);
+}
+
+const qpeSpecCache = {};
+function getDiracSpectrumForComplex(cKey){
+  if(qpeSpecCache[cKey]) return qpeSpecCache[cKey];
+  const cx = QPE_COMPLEXES[cKey];
+  const n0 = cx.V, n1 = cx.edges.length, n2 = cx.faces.length, n3 = cx.hasTet ? 1 : 0;
+  const dimH = n0 + n1 + n2 + n3;
+  const D = Array.from({length: dimH}, () => new Float64Array(dimH));
+  const edgeIdx = {};
+  cx.edges.forEach(([u, v], e) => {
+    edgeIdx[`${u}_${v}`] = e;
+    D[u][n0 + e] = -1.0; D[n0 + e][u] = -1.0;
+    D[v][n0 + e] =  1.0; D[n0 + e][v] =  1.0;
+  });
+  cx.faces.forEach(([u, v, w], f) => {
+    const e1 = edgeIdx[`${u}_${v}`], e2 = edgeIdx[`${v}_${w}`], e3 = edgeIdx[`${u}_${w}`];
+    D[n0 + e1][n0 + n1 + f] =  1.0; D[n0 + n1 + f][n0 + e1] =  1.0;
+    D[n0 + e2][n0 + n1 + f] =  1.0; D[n0 + n1 + f][n0 + e2] =  1.0;
+    D[n0 + e3][n0 + n1 + f] = -1.0; D[n0 + n1 + f][n0 + e3] = -1.0;
+  });
+  if(cx.hasTet){
+    const c3 = n0 + n1 + n2;
+    [1, -1, 1, -1].forEach((sgn, f) => { D[n0 + n1 + f][c3] = sgn; D[c3][n0 + n1 + f] = sgn; });
+  }
+  const evals = jacobiSymmetricEigen(D);
+  let harmTotal = 0, minNonZeroAbs = Infinity;
+  for(let i = 0; i < dimH; i++){
+    const a = Math.abs(evals[i]);
+    if(a < 1e-8) harmTotal++;
+    else if(a < minNonZeroAbs) minNonZeroAbs = a;
+  }
+  const b0 = 1, b2 = (cKey === "hollow_tet") ? 1 : 0;
+  const b1 = Math.max(0, harmTotal - b0 - b2);
+  qpeSpecCache[cKey] = { evals, dimH, harmTotal, minNonZeroAbs, b0, b1, b2, n0, n1, n2, n3 };
+  return qpeSpecCache[cKey];
+}
+
+// Run genuine m-qubit statevector QPE + Inverse QFT (via radix-2 FFT) on maximally mixed system state rho_S = I / dimH
+function simulateExactQpeRegister(spec, m, tau, noise){
+  const M = 1 << m;
+  const probs = new Float64Array(M);
+  const re = new Float64Array(M), im = new Float64Array(M);
+  const invSqrtM = 1.0 / Math.sqrt(M);
+  const invDim = 1.0 / spec.dimH;
+
+  for(let idx = 0; idx < spec.dimH; idx++){
+    const lam = spec.evals[idx];
+    // Prepare |+>^{\otimes m} and apply controlled-U^{2^q} = exp(i * tau * lam * k) for k = 0..M-1
+    for(let k = 0; k < M; k++){
+      const phase = tau * lam * k;
+      re[k] = invSqrtM * Math.cos(phase);
+      im[k] = invSqrtM * Math.sin(phase);
+    }
+    // Apply exact Inverse QFT (fp3Fft1D with invert=true computes (1/M) sum_k x_k e^{+2pi i j k / M})
+    // Rescale by sqrt(M) so unitarity norm sum |c_j|^2 = 1 is preserved
+    fp3Fft1D(re, im, true);
+    for(let j = 0; j < M; j++){
+      const pBin = M * (re[j] * re[j] + im[j] * im[j]);
+      probs[j] += invDim * pBin;
+    }
+  }
+  // Apply m-qubit global depolarizing channel: rho' = (1 - eps) rho + eps (I / 2^m)
+  const depol = Math.min(0.95, noise * (1 + 0.15 * m));
+  const uni = 1.0 / M;
+  for(let j = 0; j < M; j++){
+    probs[j] = (1.0 - depol) * probs[j] + depol * uni;
+  }
+  return probs;
+}
 
 function updateQpeLab(){
   $("oQpeM").textContent = $("iQpeM").value;
@@ -7149,82 +7555,58 @@ function drawQpeLab(t){
   const cv = $("cvLabQPE"); if(!cv) return;
   const ctx = resizeCanvas(cv), w = cv.width, h = cv.height, d = window.devicePixelRatio || 1;
   clear(ctx, w, h);
-  const p = canvasFrame(ctx, w, h, "LAB 3 · LGZ QUANTUM PHASE ESTIMATION (DIRAC SPECTRUM)", "ancilla phase register histogram P(φ_j) & circuit");
+  const p = canvasFrame(ctx, w, h, "LAB 3 · EXACT m-QUBIT STATEVECTOR QPE + QFT† (DIRAC SPECTRUM)", "exact ancilla register P(j) = |⟨j|QFT† C-U |+⟩⊗m|²");
   const lt = isLightTheme();
   const cKey = $("selQpeComplex").value || "ring6";
-  const cxData = QPE_COMPLEXES[cKey];
+  const spec = getDiracSpectrumForComplex(cKey);
   const m = Number($("iQpeM").value);
   const tau = Number($("iQpeTau").value);
   const noise = Number($("iQpeNoise").value);
 
-  const dimH = cxData.V + cxData.E + cxData.F;
-  const harmTotal = cxData.b0 + cxData.b1 + cxData.b2;
-  const pZeroIdeal = harmTotal / dimH;
-  const pZeroMeasured = pZeroIdeal * (1 - 0.65 * noise) + (noise / (1 << Math.min(6, m)));
-  const estBetti = pZeroMeasured * dimH;
+  const M = 1 << m;
+  const regProbs = simulateExactQpeRegister(spec, m, tau, noise);
+  const pZeroMeasured = regProbs[0];
+  const estBetti = pZeroMeasured * spec.dimH;
 
-  if(Math.abs(estBetti - harmTotal) < 0.15 && m >= 6) unlockChallenge("c_qpe");
+  if(Math.abs(estBetti - spec.harmTotal) < 0.25 && m >= 6) unlockChallenge("c_qpe");
 
-  // TOP: Mini Quantum Phase Estimation Circuit Diagram (Ancilla |0>^m + Dirac e^(i tau B_Dirac))
+  // TOP: Quantum Phase Estimation Circuit Diagram
   const topH = (h - 2*p) * 0.34;
   const x0 = p + 18*d, x1 = w - p - 18*d;
   const yAnc = p + topH * 0.38, ySys = p + topH * 0.80;
   ctx.strokeStyle = lt ? "rgba(15,23,42,0.35)" : "rgba(148,184,240,0.4)"; ctx.lineWidth = 1.6*d;
   ctx.beginPath(); ctx.moveTo(x0, yAnc); ctx.lineTo(x1, yAnc); ctx.moveTo(x0, ySys); ctx.lineTo(x1, ySys); ctx.stroke();
-  // Hadamard gate H^{\otimes m}
   const hx = x0 + (x1 - x0)*0.22;
   ctx.fillStyle = "#38bdf8"; ctx.fillRect(hx - 14*d, yAnc - 10*d, 28*d, 20*d);
   ctx.fillStyle = "#040812"; ctx.font = `700 ${7.5*d}px 'JetBrains Mono',monospace`; ctx.textAlign = "center";
   ctx.fillText(`H⊗${m}`, hx, yAnc + 3*d);
-  // Controlled-U = exp(i tau B_Dirac)
   const ux = x0 + (x1 - x0)*0.52;
   ctx.beginPath(); ctx.moveTo(ux, yAnc); ctx.lineTo(ux, ySys); ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 2*d; ctx.stroke();
   ctx.fillStyle = "#fbbf24"; ctx.beginPath(); ctx.arc(ux, yAnc, 4.5*d, 0, Math.PI*2); ctx.fill();
-  ctx.fillStyle = "#a78bfa"; ctx.fillRect(ux - 34*d, ySys - 11*d, 68*d, 22*d);
+  ctx.fillStyle = "#a78bfa"; ctx.fillRect(ux - 36*d, ySys - 11*d, 72*d, 22*d);
   ctx.fillStyle = "#040812"; ctx.fillText("exp(iτ B_Dirac)", ux, ySys + 3*d);
-  // Inverse QFTdagger
   const qx = x0 + (x1 - x0)*0.78;
   ctx.fillStyle = "#2dd4bf"; ctx.fillRect(qx - 18*d, yAnc - 10*d, 36*d, 20*d);
   ctx.fillStyle = "#040812"; ctx.fillText("QFT†", qx, yAnc + 3*d);
 
-  // BOTTOM: QPE Phase Register Histogram (bins 0 .. 2^m - 1)
+  // BOTTOM: Exact 2^m Ancilla Register Probability Distribution
   const by0 = p + topH + 14*d, bh = h - p - by0 - 12*d;
-  const nBins = Math.min(64, 1 << m);
-  const bw = (x1 - x0) / nBins;
-  // Synthetic Dirac eigenvalues: harmTotal zeros at phase=0, plus non-zero ±sqrt(lam) pairs
-  const nonZeroCount = Math.max(1, dimH - harmTotal);
-  const freqs = [];
-  for(let j = 0; j < nonZeroCount; j++){
-    const sign = (j % 2 === 0) ? 1 : -1;
-    const lam = cxData.lamMin * (1 + 0.65 * Math.floor(j / 2));
-    const phi = ((sign * tau * Math.sqrt(lam)) / (2 * Math.PI) + 1.0) % 1.0;
-    freqs.push(phi);
-  }
-  const bins = new Array(nBins).fill(noise / nBins);
-  bins[0] += pZeroMeasured;
-  freqs.forEach(ph => {
-    const center = ph * nBins;
-    for(let b = 0; b < nBins; b++){
-      const dist = Math.min(Math.abs(b - center), nBins - Math.abs(b - center));
-      const sinc2 = dist < 0.05 ? 1.0 : Math.pow(Math.sin(Math.PI * dist) / (Math.PI * dist * 1.6), 2);
-      bins[b] += ((1 - pZeroIdeal) / nonZeroCount) * (1 - 0.65*noise) * Math.min(1, sinc2);
-    }
-  });
-  const maxB = Math.max(0.15, ...bins);
-  for(let b = 0; b < nBins; b++){
-    const barH = (bins[b] / maxB) * bh * 0.88;
-    ctx.fillStyle = b === 0 ? "#fbbf24" : (lt ? "rgba(2,132,199,0.75)" : "rgba(56,189,248,0.75)");
-    ctx.fillRect(x0 + b*bw, by0 + bh - barH, Math.max(1.5, bw - 1.2), barH);
+  const maxB = Math.max(0.12, ...regProbs);
+  const bw = (x1 - x0) / M;
+  for(let b = 0; b < M; b++){
+    const barH = (regProbs[b] / maxB) * bh * 0.88;
+    ctx.fillStyle = b === 0 ? "#fbbf24" : (lt ? "rgba(2,132,199,0.78)" : "rgba(56,189,248,0.78)");
+    ctx.fillRect(x0 + b*bw, by0 + bh - barH, Math.max(1.2, bw - (M > 128 ? 0.3 : 1.0)), barH);
   }
   ctx.fillStyle = "#fbbf24"; ctx.textAlign = "left";
-  ctx.fillText(`★ φ=0 Harmonic Peak: P(0)=${(100*pZeroMeasured).toFixed(1)}% → β_tot ≈ ${estBetti.toFixed(2)} (Exact: ${harmTotal})`, x0, by0 - 2*d);
+  ctx.fillText(`★ |0⊗${m}⟩ Exact Statevector P(0)=${(100*pZeroMeasured).toFixed(1)}% → β_tot ≈ ${estBetti.toFixed(2)} (Exact: ${spec.harmTotal})`, x0, by0 - 2*d);
 
-  const reqM = Math.ceil(Math.log2(Math.max(2, (2 * Math.PI) / (tau * Math.sqrt(cxData.lamMin)))));
+  const reqM = Math.ceil(Math.log2(Math.max(2, (2 * Math.PI) / (tau * spec.minNonZeroAbs))));
   $("statsLabQPE").innerHTML = `
-    <div class="stat"><div class="k">Exact Betti (β₀, β₁, β₂)</div><div class="v">${cxData.b0}, ${cxData.b1}, ${cxData.b2} (Σ=${harmTotal})</div></div>
-    <div class="stat"><div class="k">QPE Estimated Σ β_k</div><div class="v">${estBetti.toFixed(2)} (m=${m} qubits)</div></div>
-    <div class="stat"><div class="k">Dirac Spectral Gap √λ₁⁺</div><div class="v">${Math.sqrt(cxData.lamMin).toFixed(3)} (req m ≥ ${reqM})</div></div>
-    <div class="stat"><div class="k">Hilbert Space dim ℋ</div><div class="v">${dimH} = ${cxData.V}⊕${cxData.E}⊕${cxData.F}</div></div>
+    <div class="stat"><div class="k">Exact Betti (β₀, β₁, β₂)</div><div class="v">${spec.b0}, ${spec.b1}, ${spec.b2} (Σ=${spec.harmTotal})</div></div>
+    <div class="stat"><div class="k">Statevector QPE Σ β_k</div><div class="v">${estBetti.toFixed(2)} (2^${m}=${M} states)</div></div>
+    <div class="stat"><div class="k">Dirac Spectral Gap |λ₁⁺|</div><div class="v">${spec.minNonZeroAbs.toFixed(3)} (req m ≥ ${reqM})</div></div>
+    <div class="stat"><div class="k">Dirac Space dim ℋ</div><div class="v">${spec.dimH} = ${spec.n0}⊕${spec.n1}⊕${spec.n2}${spec.n3?"⊕1":""}</div></div>
   `;
 }
 

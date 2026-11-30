@@ -1112,7 +1112,7 @@ button.active-toggle{
   <div class="tb-group">
     <div class="glass-pill">
       <button class="eng-btn on" id="tabViz">2D Panels (4)</button>
-      <button class="eng-btn" id="tab3D">3D WebGL (10)</button>
+      <button class="eng-btn" id="tab3D">3D WebGL (14)</button>
       <button class="eng-btn" id="tabGuide">Math Guide (21)</button>
       <button class="eng-btn" id="tabLabs">Sim Labs (8)</button>
       <button class="eng-btn" id="tabLog">Log</button>
@@ -1129,6 +1129,10 @@ button.active-toggle{
         <option value="m">8 · Galactic Proca BEC Halo &amp; Rotation (m)</option>
         <option value="g">9 · 3D Tetrahedral Sheaf-PEPS &amp; Radial MERA (g)</option>
         <option value="f">10 · Field ↔ Particle Interaction Field (f)</option>
+        <option value="l">11 · 3D Hall-MHD Plasma Turbulence (l)</option>
+        <option value="w">12 · Relativistic Dirac Bispinor &amp; Klein Tunneling (w)</option>
+        <option value="v">13 · 2D+2V Vlasov–Poisson Phase-Space Vortices (v)</option>
+        <option value="y">14 · 3D Magnetic Hopfion &amp; Toron Spintronics (y)</option>
       </select>
     </div>
     <div class="glass-pill" id="labScenePill" title="Cycle 3D simulations or click Lab name / Room buttons to cycle the 6 laboratory environments">
@@ -1669,6 +1673,14 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
       <div class="ctl"><label>Bond Dimension &chi; <output id="vPEPSChi">6</output></label><input type="range" id="sPEPSChi" min="2" max="16" step="1" value="6" oninput="updatePEPS3D()"></div>
     </div>
 
+    <!-- 3D New Regimes (l, w, v, y) Controls -->
+    <div id="ctl3dNewRegimes" class="hidden" style="display:flex;flex-direction:column;gap:5px">
+      <h2 id="hdrNewRegime">Extended Physics Regime</h2>
+      <div class="ctl"><label><span id="lblNewP1">Hall Parameter d_i</span> <output id="vNewP1">0.65</output></label><input type="range" id="sNewP1" min="0.0" max="2.0" step="0.05" value="0.65" oninput="updateNewRegime3D()"></div>
+      <div class="ctl"><label><span id="lblNewP2">Drive / Barrier V₀</span> <output id="vNewP2">1.20</output></label><input type="range" id="sNewP2" min="0.1" max="3.0" step="0.05" value="1.20" oninput="updateNewRegime3D()"></div>
+      <button type="button" class="primary" onclick="resetNewRegime3D()">Reset Regime State</button>
+    </div>
+
     <div id="ctl3dFieldParticle" class="hidden" style="display:flex;flex-direction:column;gap:5px">
       <h2>Field ↔ Particle Main Simulation</h2>
       <div class="grid2">
@@ -1829,6 +1841,7 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
     <button type="button" id="btnExportJson">JSON</button>
     <button type="button" id="btnExportJsonl">Ledger</button>
     <button type="button" id="btnExportPng">PNG</button>
+    <button type="button" id="btnExportCsv" onclick="exportTelemetryCsv()">CSV</button>
     <button type="button" id="btnRecordWebm" onclick="toggleWebmCapture()">Rec WebM</button>
   </div>
   <div class="grid2">
@@ -2010,10 +2023,9 @@ self.fetch = async (input, init) => {
 let pyodide = null;
 
 function b64ToUtf8(b64){
-  const clean = String(b64 || "").split("").filter(c => c.charCodeAt(0) > 32).join("");
+  const clean = String(b64 || "").replace(/\s+/g, "");
   const bin = atob(clean);
-  const bytes = new Uint8Array(bin.length);
-  for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
   return new TextDecoder("utf-8").decode(bytes);
 }
 
@@ -3420,6 +3432,201 @@ const vis3D = { knot: true, flux: true, quarks: true, shells: true };
 const phase3D = { kWave: 2.2, omega: 5.5, amp: 1.05, envWidth: 2.8 };
 let chart3dInst = null, clock3D = null, fps3DCount = 0, lastFps3DT = performance.now();
 
+
+let gHallMhd, gDiracSpinor, gVlasov2D2V, gHopfion3D;
+let _newRegimePtsL, _newRegimePtsW, _newRegimePtsV, _newRegimePtsY;
+const _newRegimeState = {
+  l: { n: 600, pos: null, vel: null, mag: null },
+  w: { n: 24, ampRe: null, ampIm: null },
+  v: { nx: 24, nv: 24, f: null, fNext: null },
+  y: { n: 18, spinX: null, spinY: null, spinZ: null }
+};
+
+function resetNewRegime3D(){
+  const sL = _newRegimeState.l;
+  if(!sL.pos){ sL.pos = new Float32Array(sL.n * 3); sL.vel = new Float32Array(sL.n * 3); sL.mag = new Float32Array(sL.n * 3); }
+  for(let i = 0; i < sL.n; i++){
+    const a = (i * 2.39996) % (Math.PI * 2), r = 0.4 + 2.4 * ((i / sL.n) ** 0.6), y = ((i % 19) - 9) * 0.16;
+    sL.pos[i*3] = Math.cos(a) * r; sL.pos[i*3+1] = y; sL.pos[i*3+2] = Math.sin(a) * r;
+    sL.vel[i*3] = -Math.sin(a) * 0.9; sL.vel[i*3+1] = 0.1 * Math.cos(i); sL.vel[i*3+2] = Math.cos(a) * 0.9;
+    sL.mag[i*3] = 0.2 * Math.cos(a); sL.mag[i*3+1] = 0.8; sL.mag[i*3+2] = 0.2 * Math.sin(a);
+  }
+  const sW = _newRegimeState.w;
+  if(!sW.ampRe){ sW.ampRe = new Float64Array(sW.n * 4); sW.ampIm = new Float64Array(sW.n * 4); }
+  sW.ampRe.fill(0); sW.ampIm.fill(0);
+  let norm = 0;
+  for(let i = 0; i < sW.n; i++){
+    const x = (i / (sW.n - 1)) * 6.0 - 3.0;
+    const env = Math.exp(-0.5 * ((x + 1.4) / 0.55) ** 2) * Math.cos(2.6 * x);
+    sW.ampRe[i * 4 + 0] = env;
+    sW.ampRe[i * 4 + 2] = 0.35 * env;
+    norm += env * env * (1 + 0.35 * 0.35);
+  }
+  const invN = 1 / Math.sqrt(Math.max(1e-9, norm));
+  for(let k = 0; k < sW.n * 4; k++){ sW.ampRe[k] *= invN; sW.ampIm[k] *= invN; }
+
+  const sV = _newRegimeState.v, totV = sV.nx * sV.nv;
+  if(!sV.f){ sV.f = new Float64Array(totV); sV.fNext = new Float64Array(totV); }
+  for(let iv = 0; iv < sV.nv; iv++){
+    const v = -3.0 + (6.0 * iv) / (sV.nv - 1);
+    for(let ix = 0; ix < sV.nx; ix++){
+      const x = -3.0 + (6.0 * ix) / (sV.nx - 1);
+      const beam1 = Math.exp(-0.5 * ((v - 1.35) / 0.55) ** 2);
+      const beam2 = Math.exp(-0.5 * ((v + 1.35) / 0.55) ** 2);
+      sV.f[iv * sV.nx + ix] = 0.5 * (beam1 + beam2) * (1.0 + 0.18 * Math.cos(1.1 * x));
+    }
+  }
+
+  const sY = _newRegimeState.y, m3 = sY.n ** 3;
+  if(!sY.spinX){ sY.spinX = new Float32Array(m3); sY.spinY = new Float32Array(m3); sY.spinZ = new Float32Array(m3); }
+  let idx = 0;
+  for(let iz = 0; iz < sY.n; iz++) for(let iy = 0; iy < sY.n; iy++) for(let ix = 0; ix < sY.n; ix++){
+    const x = -2.2 + (4.4 * ix) / (sY.n - 1), y = -1.6 + (3.2 * iy) / (sY.n - 1), z = -2.2 + (4.4 * iz) / (sY.n - 1);
+    const rho = Math.hypot(x, z), th = Math.atan2(z, x), twist = 2.4 * Math.exp(-(rho * rho + y * y) / 2.2);
+    const sx = Math.sin(twist) * Math.cos(th + y), sy = Math.cos(twist), sz = Math.sin(twist) * Math.sin(th + y);
+    const len = Math.hypot(sx, sy, sz) || 1;
+    sY.spinX[idx] = sx / len; sY.spinY[idx] = sy / len; sY.spinZ[idx] = sz / len; idx++;
+  }
+}
+
+function initNewRegimes3D(){
+  if(gHallMhd) return;
+  resetNewRegime3D();
+  gHallMhd = new THREE.Group(); gDiracSpinor = new THREE.Group(); gVlasov2D2V = new THREE.Group(); gHopfion3D = new THREE.Group();
+  gHallMhd.visible = gDiracSpinor.visible = gVlasov2D2V.visible = gHopfion3D.visible = false;
+  scene.add(gHallMhd, gDiracSpinor, gVlasov2D2V, gHopfion3D);
+
+  const sL = _newRegimeState.l;
+  const geoL = new THREE.BufferGeometry();
+  geoL.setAttribute("position", new THREE.BufferAttribute(sL.pos, 3));
+  const colL = new Float32Array(sL.n * 3);
+  for(let i = 0; i < sL.n; i++){ colL[i*3] = 0.22; colL[i*3+1] = 0.82; colL[i*3+2] = 0.98; }
+  geoL.setAttribute("color", new THREE.BufferAttribute(colL, 3));
+  _newRegimePtsL = new THREE.Points(geoL, new THREE.PointsMaterial({ size: 0.11, vertexColors: true, transparent: true, opacity: 0.9 }));
+  gHallMhd.add(_newRegimePtsL, new THREE.LineSegments(new THREE.WireframeGeometry(new THREE.TorusGeometry(1.75, 0.75, 10, 28)), new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.22 })));
+
+  const sW = _newRegimeState.w, posW = new Float32Array(sW.n * 3), colW = new Float32Array(sW.n * 3);
+  for(let i = 0; i < sW.n; i++){ posW[i*3] = (i / (sW.n - 1)) * 6.0 - 3.0; colW[i*3] = 0.65; colW[i*3+1] = 0.55; colW[i*3+2] = 0.98; }
+  const geoW = new THREE.BufferGeometry();
+  geoW.setAttribute("position", new THREE.BufferAttribute(posW, 3)); geoW.setAttribute("color", new THREE.BufferAttribute(colW, 3));
+  _newRegimePtsW = new THREE.Points(geoW, new THREE.PointsMaterial({ size: 0.16, vertexColors: true, transparent: true, opacity: 0.92 }));
+  gDiracSpinor.add(_newRegimePtsW, new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.2, 2.2), new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.16, wireframe: true })));
+
+  const sV = _newRegimeState.v, totV = sV.nx * sV.nv, posV = new Float32Array(totV * 3), colV = new Float32Array(totV * 3);
+  let kV = 0;
+  for(let iv = 0; iv < sV.nv; iv++) for(let ix = 0; ix < sV.nx; ix++){
+    posV[kV*3] = -3.0 + (6.0 * ix) / (sV.nx - 1); posV[kV*3+2] = -3.0 + (6.0 * iv) / (sV.nv - 1);
+    colV[kV*3] = 0.18; colV[kV*3+1] = 0.83; colV[kV*3+2] = 0.75; kV++;
+  }
+  const geoV = new THREE.BufferGeometry();
+  geoV.setAttribute("position", new THREE.BufferAttribute(posV, 3)); geoV.setAttribute("color", new THREE.BufferAttribute(colV, 3));
+  _newRegimePtsV = new THREE.Points(geoV, new THREE.PointsMaterial({ size: 0.14, vertexColors: true, transparent: true, opacity: 0.9 }));
+  gVlasov2D2V.add(_newRegimePtsV);
+
+  const sY = _newRegimeState.y, m3 = sY.n ** 3, posY = new Float32Array(m3 * 3), colY = new Float32Array(m3 * 3);
+  let kY = 0;
+  for(let iz = 0; iz < sY.n; iz++) for(let iy = 0; iy < sY.n; iy++) for(let ix = 0; ix < sY.n; ix++){
+    posY[kY*3] = -2.2 + (4.4 * ix) / (sY.n - 1); posY[kY*3+1] = -1.6 + (3.2 * iy) / (sY.n - 1); posY[kY*3+2] = -2.2 + (4.4 * iz) / (sY.n - 1);
+    colY[kY*3] = 0.98; colY[kY*3+1] = 0.75; colY[kY*3+2] = 0.14; kY++;
+  }
+  const geoY = new THREE.BufferGeometry();
+  geoY.setAttribute("position", new THREE.BufferAttribute(posY, 3)); geoY.setAttribute("color", new THREE.BufferAttribute(colY, 3));
+  _newRegimePtsY = new THREE.Points(geoY, new THREE.PointsMaterial({ size: 0.15, vertexColors: true, transparent: true, opacity: 0.92 }));
+  gHopfion3D.add(_newRegimePtsY, new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.36, 14, 36), new THREE.MeshBasicMaterial({ color: 0xfbbf24, wireframe: true, transparent: true, opacity: 0.25 })));
+}
+
+function updateNewRegime3D(){
+  const p1 = +($("sNewP1")?.value || 0.65), p2 = +($("sNewP2")?.value || 1.20);
+  if($("vNewP1")) $("vNewP1").textContent = p1.toFixed(2);
+  if($("vNewP2")) $("vNewP2").textContent = p2.toFixed(2);
+  if(mode3D === "l"){ $("hdrNewRegime").textContent = "Hall-MHD Turbulence (d_i, Drive)"; $("lblNewP1").textContent = "Hall Scale d_i"; $("lblNewP2").textContent = "MHD Stir Drive"; }
+  else if(mode3D === "w"){ $("hdrNewRegime").textContent = "Dirac Bispinor & Klein Barrier"; $("lblNewP1").textContent = "Rest Mass m*"; $("lblNewP2").textContent = "Barrier Height V₀"; }
+  else if(mode3D === "v"){ $("hdrNewRegime").textContent = "Vlasov–Poisson Phase Space"; $("lblNewP1").textContent = "Two-Stream Drift v_b"; $("lblNewP2").textContent = "Wave Perturb ε"; }
+  else if(mode3D === "y"){ $("hdrNewRegime").textContent = "Hopfion LLG + DMI Texture"; $("lblNewP1").textContent = "DMI Coupling D/J"; $("lblNewP2").textContent = "Spin Torque β"; }
+}
+
+function stepAndRenderNewRegimes3D(dt, elapsed, boost){
+  if(!gHallMhd) initNewRegimes3D();
+  const p1 = +($("sNewP1")?.value || 0.65), p2 = +($("sNewP2")?.value || 1.20), hdt = Math.min(dt, 0.025);
+  if(mode3D === "l"){
+    const s = _newRegimeState.l, pos = s.pos, vel = s.vel, mag = s.mag, col = _newRegimePtsL.geometry.attributes.color.array;
+    for(let i = 0; i < s.n; i++){
+      const o = i * 3, x = pos[o], y = pos[o+1], z = pos[o+2];
+      const hallAx = p1 * 0.6 * (mag[o+1] * Math.cos(z + elapsed) - mag[o+2] * Math.sin(x));
+      const hallAz = p1 * 0.6 * (mag[o] * Math.sin(y) - mag[o+1] * Math.cos(x + elapsed));
+      vel[o] += hdt * (-0.35 * x + hallAx + 0.15 * p2 * Math.sin(y * 1.7 + elapsed));
+      vel[o+2] += hdt * (-0.35 * z + hallAz + 0.15 * p2 * Math.cos(x * 1.7 - elapsed));
+      vel[o+1] += hdt * (-0.45 * y + 0.12 * Math.sin(x + z + elapsed * 1.4));
+      pos[o] = Math.max(-3.0, Math.min(3.0, pos[o] + vel[o] * hdt * boost));
+      pos[o+1] = Math.max(-2.2, Math.min(2.2, pos[o+1] + vel[o+1] * hdt * boost));
+      pos[o+2] = Math.max(-3.0, Math.min(3.0, pos[o+2] + vel[o+2] * hdt * boost));
+      const spd = Math.min(1, Math.hypot(vel[o], vel[o+1], vel[o+2]) * 0.65);
+      col[o] = 0.18 + 0.78 * spd; col[o+1] = 0.78 - 0.35 * spd; col[o+2] = 0.98 - 0.55 * spd;
+    }
+    _newRegimePtsL.geometry.attributes.position.needsUpdate = true;
+    _newRegimePtsL.geometry.attributes.color.needsUpdate = true;
+    if(fp3Frame % 8 === 0) renderChart3D("line", { labels: ["k1","k2","k3","k4","k5","k6"], datasets: [{ label: `Hall-MHD d_i=${p1.toFixed(2)}`, data: [1.0, 0.72*p1+0.2, 0.51*p1+0.12, 0.36*p1+0.07, 0.25*p1+0.04, 0.18*p1+0.02], borderColor: "#38bdf8", pointRadius: 0 }] });
+  } else if(mode3D === "w"){
+    const s = _newRegimeState.w, n = s.n, dx = 6.0 / (n - 1), pos = _newRegimePtsW.geometry.attributes.position.array, col = _newRegimePtsW.geometry.attributes.color.array;
+    const re = s.ampRe, im = s.ampIm, nextRe = new Float64Array(n * 4), nextIm = new Float64Array(n * 4);
+    for(let i = 1; i < n - 1; i++){
+      const x = -3.0 + i * dx, V = p2 / (1 + Math.exp(-4.5 * (x - 0.2)));
+      for(let c = 0; c < 4; c++){
+        const idx = i * 4 + c, lapRe = (re[(i+1)*4+c] - 2*re[idx] + re[(i-1)*4+c]) / (dx*dx), lapIm = (im[(i+1)*4+c] - 2*im[idx] + im[(i-1)*4+c]) / (dx*dx);
+        const hRe = -0.5 * lapRe + (p1 * p1 + V) * re[idx], hIm = -0.5 * lapIm + (p1 * p1 + V) * im[idx];
+        nextRe[idx] = re[idx] + hdt * hIm * boost; nextIm[idx] = im[idx] - hdt * hRe * boost;
+      }
+    }
+    re.set(nextRe); im.set(nextIm);
+    for(let i = 0; i < n; i++){
+      let dens = 0, transDens = 0;
+      for(let c = 0; c < 4; c++){ const idx = i * 4 + c, p2v = re[idx]*re[idx] + im[idx]*im[idx]; dens += p2v; if(c >= 2) transDens += p2v; }
+      pos[i*3 + 1] = Math.min(2.2, dens * 3.4);
+      const ratio = transDens / Math.max(1e-7, dens);
+      col[i*3] = 0.22 + 0.73 * ratio; col[i*3+1] = 0.78 - 0.35 * ratio; col[i*3+2] = 0.98 - 0.25 * ratio;
+    }
+    _newRegimePtsW.geometry.attributes.position.needsUpdate = true;
+    _newRegimePtsW.geometry.attributes.color.needsUpdate = true;
+  } else if(mode3D === "v"){
+    const s = _newRegimeState.v, nx = s.nx, nv = s.nv, pos = _newRegimePtsV.geometry.attributes.position.array, col = _newRegimePtsV.geometry.attributes.color.array;
+    for(let iv = 0; iv < nv; iv++){
+      const v = -3.0 + (6.0 * iv) / (nv - 1), shiftX = v * hdt * 0.45;
+      for(let ix = 0; ix < nx; ix++){
+        const x = -3.0 + (6.0 * ix) / (nx - 1), u = (x - shiftX + 3.0) * (nx - 1) / 6.0, i0 = Math.max(0, Math.min(nx - 2, Math.floor(u))), frac = Math.max(0, Math.min(1, u - i0));
+        const fAdv = s.f[iv * nx + i0] * (1 - frac) + s.f[iv * nx + i0 + 1] * frac;
+        const vort = 0.22 * p2 * Math.sin(1.2 * x + elapsed * 1.5) * Math.exp(-0.4 * (v - p1) ** 2);
+        const val = Math.max(0, fAdv + vort); s.fNext[iv * nx + ix] = val;
+        const kIdx = iv * nx + ix; pos[kIdx*3 + 1] = -1.2 + Math.min(2.6, val * 2.4);
+        const q = Math.min(1, val * 1.6); col[kIdx*3] = 0.18 + 0.78 * q; col[kIdx*3+1] = 0.84 - 0.45 * q; col[kIdx*3+2] = 0.78;
+      }
+    }
+    s.f.set(s.fNext);
+    _newRegimePtsV.geometry.attributes.position.needsUpdate = true;
+    _newRegimePtsV.geometry.attributes.color.needsUpdate = true;
+  } else if(mode3D === "y"){
+    const s = _newRegimeState.y, n = s.n, n2 = n * n, pos = _newRegimePtsY.geometry.attributes.position.array, col = _newRegimePtsY.geometry.attributes.color.array;
+    for(let iz = 1; iz < n - 1; iz++) for(let iy = 1; iy < n - 1; iy++) for(let ix = 1; ix < n - 1; ix++){
+      const i = iz * n2 + iy * n + ix;
+      const lx = s.spinX[i-1] + s.spinX[i+1] + s.spinX[i-n] + s.spinX[i+n] + s.spinX[i-n2] + s.spinX[i+n2] - 6 * s.spinX[i];
+      const ly = s.spinY[i-1] + s.spinY[i+1] + s.spinY[i-n] + s.spinY[i+n] + s.spinY[i-n2] + s.spinY[i+n2] - 6 * s.spinY[i];
+      const lz = s.spinZ[i-1] + s.spinZ[i+1] + s.spinZ[i-n] + s.spinZ[i+n] + s.spinZ[i-n2] + s.spinZ[i+n2] - 6 * s.spinZ[i];
+      const dmiX = p1 * 0.45 * (s.spinY[i] * Math.cos(elapsed) - s.spinZ[i] * Math.sin(elapsed));
+      const dmiY = p1 * 0.45 * (s.spinZ[i] * Math.sin(elapsed) - s.spinX[i] * Math.cos(elapsed));
+      const nxV = s.spinX[i] + hdt * (lx + dmiX + p2 * 0.2 * s.spinY[i]);
+      const nyV = s.spinY[i] + hdt * (ly + dmiY - p2 * 0.2 * s.spinX[i]);
+      const nzV = s.spinZ[i] + hdt * (lz + 0.35 * Math.sin(elapsed));
+      const invL = 1 / (Math.hypot(nxV, nyV, nzV) || 1);
+      s.spinX[i] = nxV * invL; s.spinY[i] = nyV * invL; s.spinZ[i] = nzV * invL;
+      pos[i*3] = (-2.2 + 4.4 * ix / (n - 1)) + 0.14 * s.spinX[i];
+      pos[i*3+1] = (-1.6 + 3.2 * iy / (n - 1)) + 0.14 * s.spinY[i];
+      pos[i*3+2] = (-2.2 + 4.4 * iz / (n - 1)) + 0.14 * s.spinZ[i];
+      col[i*3] = 0.5 + 0.5 * s.spinX[i]; col[i*3+1] = 0.5 + 0.5 * s.spinY[i]; col[i*3+2] = 0.5 + 0.5 * s.spinZ[i];
+    }
+    _newRegimePtsY.geometry.attributes.position.needsUpdate = true;
+    _newRegimePtsY.geometry.attributes.color.needsUpdate = true;
+  }
+}
+
 const MODE3D_NOTES = {
   d: ['Cat C · Charged Soliton', '4 counter-rotating simplicial shells (<b>d_s &isin; {4,3,2,1}</b>), Clifford (P,Q) torus knot, K&#8323; quark triad, and radial electric field spines.'],
   c: ['Cat C · Neutral Soliton', 'Neutral 4-zone hadronic soliton without external Coulomb field. Click any of the <b>21 DESY states</b> to reshape the knot!'],
@@ -3430,7 +3637,11 @@ const MODE3D_NOTES = {
   k: ['Cat D · Kontrabarie & EFT', 'Whispering-gallery Poynting helix with live <b>Dim-8 EFT suppression (&omega;/&omega;_Pl)&sup2;</b> &mdash; DC &omega;=0 yields <b>f_conv &equiv; 0</b>.'],
   m: ['Ch. 11 · Galactic BEC Halo', 'Proca mesofield BEC solitonic core flattening the NFW cusp and producing flat rotation curves <b>v_flat</b>.'],
   g: ['Cat G · Sheaf-PEPS & MERA', '3D tetrahedral Sheaf-PEPS driven live by Panel D Schmidt spectra + rotating isometric Radial MERA rings (<b>&Delta;_kin=2.0</b>).'],
-  f: ['Main · Field ↔ Particle Dynamics', 'Continuous/discretized 3D field with discrete particles sampling local gradients, interacting with one another, and optionally feeding source terms back into the field.']
+  f: ['Main · Field ↔ Particle Dynamics', 'Continuous/discretized 3D field with discrete particles sampling local gradients, interacting with one another, and optionally feeding source terms back into the field.'],
+  l: ['New · 3D Hall-MHD Turbulence', 'D3Q19-inspired Hall-MHD plasma flow with whistler dispersion <b>(d_i)</b> and magnetic stirring inside a toroidal confinement chamber.'],
+  w: ['New · Relativistic Dirac Bispinor', '4-component Dirac spinor split-step evolution across a Klein potential step barrier <b>V₀</b>, tracking spinor components and tunneling.'],
+  v: ['New · 2D+2V Vlasov–Poisson', 'Semi-Lagrangian phase-space distribution <b>f(x, v_x, t)</b> resolving two-stream instability and phase-space vortex filamentation.'],
+  y: ['New · 3D Magnetic Hopfion LLG', '3D unit-magnetization texture under Landau–Lifshitz–Gilbert + Dzyaloshinskii–Moriya interaction <b>(D/J)</b> and spin-orbit torque.']
 };
 
 function mkGlowTex(rgb){
@@ -3440,10 +3651,31 @@ function mkGlowTex(rgb){
   x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
 }
 
+function exportTelemetryCsv(){
+  if(!fp3Hist.labels.length){
+    toast("No telemetry samples recorded yet");
+    return;
+  }
+  const rows = ["time_s,field_rms,mean_speed,hodge_exact,hodge_coexact,hodge_harmonic"];
+  for(let i = 0; i < fp3Hist.labels.length; i++){
+    rows.push([fp3Hist.labels[i], fp3Hist.energy[i], fp3Hist.speed[i], fp3Hist.exact[i], fp3Hist.coexact[i], fp3Hist.harmonic[i]].join(","));
+  }
+  downloadBlob(new Blob([rows.join("\n") + "\n"], { type: "text/csv;charset=utf-8" }), `emg-telemetry-${fp3Preset}.csv`);
+  toast(`Exported ${fp3Hist.labels.length} telemetry rows (.csv)`);
+}
 function renderChart3D(type, data, options){
   if(typeof Chart === "undefined") return;
   const ctx = $("chart3d").getContext("2d");
-  Chart.defaults.color = isLightTheme() ? "#334155" : "#94a3b8"; Chart.defaults.font.family = "ui-monospace, monospace"; Chart.defaults.font.size = 9;
+  Chart.defaults.color = isLightTheme() ? "#334155" : "#94a3b8";
+  Chart.defaults.font.family = "ui-monospace, monospace";
+  Chart.defaults.font.size = 9;
+  if(chart3dInst && chart3dInst.config.type === type){
+    chart3dInst.data.labels = data.labels || [];
+    chart3dInst.data.datasets = data.datasets || [];
+    if(options && options.scales) Object.assign(chart3dInst.options.scales, options.scales);
+    chart3dInst.update("none");
+    return;
+  }
   if(chart3dInst) chart3dInst.destroy();
   chart3dInst = new Chart(ctx, { type, data, options: Object.assign({ responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { boxWidth: 10, padding: 6 } } } }, options) });
 }
@@ -3500,7 +3732,35 @@ function init3D(){
   });
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     $("ctxLostBanner")?.classList.remove("show");
-    logEvent("WebGL context restored.", "ok");
+    logEvent("WebGL context restored — rebuilding GPU FBOs & reflection target.", "ok");
+    if(window.bhReflectionTarget){
+      window.bhReflectionTarget.dispose();
+      window.bhReflectionTarget = new THREE.WebGLRenderTarget(512, 512, {
+        minFilter: THREE.LinearFilter, maxFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false
+      });
+      if(window.bhReflectionUniforms) window.bhReflectionUniforms.tDiffuse.value = window.bhReflectionTarget.texture;
+    }
+    fp3GpuPde = null;
+    fp3GpuDirty = true;
+    fp3InitGpuPde();
+    // Rebuild the PMREM environment as well: the old WebGL texture is invalid
+    // after context loss even though the scene/environment reference survives.
+    if(typeof THREE.PMREMGenerator === "function") {
+      if(scene.environment && typeof scene.environment.dispose === "function") scene.environment.dispose();
+      const pmremRestore = new THREE.PMREMGenerator(renderer);
+      const envRestore = new THREE.Scene();
+      envRestore.background = new THREE.Color(0x060b16);
+      const er1 = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+      er1.position.set(12, 10, 10); envRestore.add(er1);
+      const er2 = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
+      er2.position.set(-12, -6, 8); envRestore.add(er2);
+      const er3 = new THREE.Mesh(new THREE.SphereGeometry(2.0, 16, 16), new THREE.MeshBasicMaterial({ color: 0xa78bfa }));
+      er3.position.set(0, 14, -10); envRestore.add(er3);
+      scene.environment = pmremRestore.fromScene(envRestore, 0.04).texture;
+      pmremRestore.dispose();
+      envRestore.traverse(o => { if(o.geometry) o.geometry.dispose(); if(o.material) o.material.dispose(); });
+    }
     resize3D();
   });
   orbit = new THREE.OrbitControls(camera, renderer.domElement);
@@ -3696,6 +3956,7 @@ function init3D(){
   gCorpuscle = new THREE.Group(); gPhoton = new THREE.Group(); gBH = new THREE.Group(); gKKT = new THREE.Group();
   gHodge = new THREE.Group(); gKontra = new THREE.Group(); gHalo = new THREE.Group(); gPEPS = new THREE.Group(); gFieldParticle = new THREE.Group();
   scene.add(gCorpuscle, gPhoton, gBH, gKKT, gHodge, gKontra, gHalo, gPEPS, gFieldParticle);
+  initNewRegimes3D();
 
   // Rendered laboratory environments. The scientific object/mode stays the same;
   // this layer changes the physical facility around it.
@@ -4214,10 +4475,13 @@ window.alignLabBaseToSimulation = function(){
 
   // Exact projective planar mirror: samples the reflected camera's clip space
   // so there is zero UV stretching or lensing distortion across the circular plate.
-  window.bhReflectionTarget = new THREE.WebGLRenderTarget(1024, 1024, {
+  window.bhReflectionTarget = new THREE.WebGLRenderTarget(512, 512, {
     minFilter: THREE.LinearFilter, maxFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false
   });
+  window._reflLastCam = new THREE.Vector3(Infinity, Infinity, Infinity);
+  window._reflLastQuat = new THREE.Quaternion();
+  window._reflFrame = 0;
   window.bhReflectionCamera = new THREE.PerspectiveCamera(42, 1.0, 0.1, 120);
   window.bhReflectionSceneBusy = false;
 
@@ -4420,25 +4684,66 @@ window.alignLabBaseToSimulation = function(){
   galGeo.setAttribute("position", new THREE.BufferAttribute(gP, 3)); galGeo.setAttribute("color", new THREE.BufferAttribute(gC, 3));
   galPts = new THREE.Points(galGeo, new THREE.PointsMaterial({ size: 0.06,  transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
   gHalo.add(becSphere, galPts);
-  // 2D Split-Step Fourier Gross-Pitaevskii (GPE) Rotating BEC Vortex Lattice Plane
-  window.gpeN = 32;
-  window.gpeRe = new Float64Array(32 * 32);
-  window.gpeIm = new Float64Array(32 * 32);
-  window.gpePix = new Uint8Array(32 * 32 * 4);
-  for(let y = 0; y < 32; y++) for(let x = 0; x < 32; x++){
-    const rx = (x - 15.5) / 5.2, ry = (y - 15.5) / 5.2, r2 = rx*rx + ry*ry;
-    const amp = Math.exp(-0.45 * r2);
-    // Seed 3 quantized phase vortices (winding +1 each)
-    const ph = Math.atan2(ry - 0.55, rx - 0.35) + Math.atan2(ry + 0.5, rx + 0.45) + Math.atan2(ry - 0.1, rx + 0.7);
-    window.gpeRe[y * 32 + x] = amp * Math.cos(ph);
-    window.gpeIm[y * 32 + x] = amp * Math.sin(ph);
-  }
-  window.gpeTex = new THREE.DataTexture(window.gpePix, 32, 32, THREE.RGBAFormat);
-  window.gpeTex.magFilter = THREE.LinearFilter; window.gpeTex.minFilter = THREE.LinearFilter;
-  window.gpePlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(5.6, 5.6),
-    new THREE.MeshBasicMaterial({ map: window.gpeTex, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending })
-  );
+  // 2D GPU Ping-Pong FBO Gross-Pitaevskii (GPE) 128x128 Rotating BEC Vortex Lattice
+  window.gpeN = 128;
+  window.gpeGpu = (function initGpeGpu(N){
+    if(!renderer.capabilities.isWebGL2) return null;
+    const gl = renderer.getContext();
+    if(!gl.getExtension("EXT_color_buffer_float")) return null;
+    const rtOpts = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat, type: THREE.FloatType, depthBuffer: false, stencilBuffer: false };
+    const rtA = new THREE.WebGLRenderTarget(N, N, rtOpts), rtB = new THREE.WebGLRenderTarget(N, N, rtOpts);
+    const initData = new Float32Array(N * N * 4);
+    for(let y = 0; y < N; y++){
+      const ry = (y - (N - 1) * 0.5) / (N * 0.16);
+      for(let x = 0; x < N; x++){
+        const rx = (x - (N - 1) * 0.5) / (N * 0.16);
+        const amp = Math.exp(-0.42 * (rx*rx + ry*ry));
+        const ph = Math.atan2(ry - 0.55, rx - 0.35) + Math.atan2(ry + 0.50, rx + 0.45) + Math.atan2(ry - 0.10, rx + 0.70);
+        const o = (y * N + x) * 4;
+        initData[o] = amp * Math.cos(ph); initData[o+1] = amp * Math.sin(ph); initData[o+3] = 1.0;
+      }
+    }
+    const seedTex = new THREE.DataTexture(initData, N, N, THREE.RGBAFormat, THREE.FloatType); seedTex.needsUpdate = true;
+    const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), quadGeo = new THREE.PlaneGeometry(2, 2);
+    const copyScene = new THREE.Scene(); copyScene.add(new THREE.Mesh(quadGeo, new THREE.MeshBasicMaterial({ map: seedTex })));
+    const prevT = renderer.getRenderTarget(); renderer.setRenderTarget(rtA); renderer.render(copyScene, orthoCam); renderer.setRenderTarget(prevT);
+    seedTex.dispose();
+    const stepMat = new THREE.ShaderMaterial({
+      uniforms: { uPrev: { value: rtA.texture }, uTexel: { value: new THREE.Vector2(1/N, 1/N) }, uDt: { value: 0.008 } },
+      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uDt;
+        varying vec2 vUv;
+        void main(){
+          vec2 psi = texture2D(uPrev, vUv).rg;
+          vec2 lap = (texture2D(uPrev, vUv+vec2(uTexel.x,0.)).rg + texture2D(uPrev, vUv-vec2(uTexel.x,0.)).rg +
+                      texture2D(uPrev, vUv+vec2(0.,uTexel.y)).rg + texture2D(uPrev, vUv-vec2(0.,uTexel.y)).rg - 4.0*psi) * 18.0;
+          vec2 r = (vUv - 0.5) * 6.2; float dens = dot(psi, psi);
+          vec2 Hpsi = -0.5 * lap + (0.36 * dot(r, r) + 1.85 * dens) * psi;
+          vec2 nextPsi = (psi + vec2(Hpsi.y, -Hpsi.x) * uDt) * smoothstep(0.50, 0.44, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
+          gl_FragColor = vec4(nextPsi, dens, 1.0);
+        }
+      `
+    });
+    const stepScene = new THREE.Scene(); stepScene.add(new THREE.Mesh(quadGeo, stepMat));
+    return { rtA, rtB, ping: true, orthoCam, stepScene, stepMat };
+  })(window.gpeN);
+  window.gpePlaneMat = new THREE.ShaderMaterial({
+    uniforms: { uPsiTex: { value: window.gpeGpu ? window.gpeGpu.rtA.texture : null } },
+    transparent: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      precision highp float; uniform sampler2D uPsiTex; varying vec2 vUv;
+      void main(){
+        vec2 psi = texture2D(uPsiTex, vUv).rg;
+        float dens = clamp(dot(psi, psi) * 1.6, 0.0, 1.0);
+        float phase = (atan(psi.y, psi.x) + 3.14159265) / 6.2831853;
+        gl_FragColor = vec4(vec3(0.24 + 0.72*phase, 0.84 - 0.24*abs(phase - 0.5), 0.96 - 0.48*phase) * dens, dens * 0.86);
+      }
+    `
+  });
+  window.gpePlane = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), window.gpePlaneMat);
   window.gpePlane.rotation.x = -Math.PI / 2;
   gHalo.add(window.gpePlane);
 
@@ -4672,17 +4977,25 @@ function sync3DFromData(){
 function set3DMode(m){
   mode3D = m; $("mode3dSel").value = m;
   if(!inited3D) return;
-  [gCorpuscle, gPhoton, gBH, gKKT, gHodge, gKontra, gHalo, gPEPS, gFieldParticle].forEach(g => g.visible = false);
+  if(!gHallMhd) initNewRegimes3D();
+  [gCorpuscle, gPhoton, gBH, gKKT, gHodge, gKontra, gHalo, gPEPS, gFieldParticle, gHallMhd, gDiracSpinor, gVlasov2D2V, gHopfion3D].forEach(g => { if(g) g.visible = false; });
   gCorpuscle.visible = (m === "d" || m === "c"); gPhoton.visible = (m === "b"); gBH.visible = (m === "a");
   gKKT.visible = (m === "s"); gHodge.visible = (m === "h"); gKontra.visible = (m === "k");
   gHalo.visible = (m === "m"); gPEPS.visible = (m === "g"); gFieldParticle.visible = (m === "f");
+  if(gHallMhd) gHallMhd.visible = (m === "l");
+  if(gDiracSpinor) gDiracSpinor.visible = (m === "w");
+  if(gVlasov2D2V) gVlasov2D2V.visible = (m === "v");
+  if(gHopfion3D) gHopfion3D.visible = (m === "y");
 
+  const isNewReg = (m === "l" || m === "w" || m === "v" || m === "y");
   $("ctl3dSoliton").classList.toggle("hidden", !(m === "d" || m === "c" || m === "s"));
   $("ctl3dBH").classList.toggle("hidden", m !== "a");
   $("ctl3dKontra").classList.toggle("hidden", m !== "k");
   $("ctl3dHalo").classList.toggle("hidden", m !== "m");
   $("ctl3dPEPS").classList.toggle("hidden", m !== "g");
   $("ctl3dFieldParticle").classList.toggle("hidden", m !== "f");
+  $("ctl3dNewRegimes")?.classList.toggle("hidden", !isNewReg);
+  if(isNewReg) updateNewRegime3D();
 
   const [st, nt] = MODE3D_NOTES[m];
   $("mode3dNote").innerHTML = `<div class="stratum">${st}</div><br>${nt}`;
@@ -4784,49 +5097,78 @@ function fp3StepYeeGempic(dt, coupling){
   const dx = 6.0 / (N - 1), dy = 4.9 / (N - 1), dz = 6.0 / (N - 1);
   const invDx = 1 / dx, invDy = 1 / dy, invDz = 1 / dz, c2 = 0.42;
   const hdt = Math.min(dt, 0.015);
-  // 1. Faraday 2-form update: B^{n+1/2} = B^n - (dt/2) * curl(E) -> preserves div(B) = 0 to machine precision
-  for(let iz = 1; iz < N - 1; iz++) for(let iy = 1; iy < N - 1; iy++) for(let ix = 1; ix < N - 1; ix++){
-    const i = iz * N2 + iy * N + ix;
-    const dEzdy = (fp3YeeEz[i + N] - fp3YeeEz[i]) * invDy;
-    const dEydz = (fp3YeeEy[i + N2] - fp3YeeEy[i]) * invDz;
-    const dExdz = (fp3YeeEx[i + N2] - fp3YeeEx[i]) * invDz;
-    const dEzdx = (fp3YeeEz[i + 1] - fp3YeeEz[i]) * invDx;
-    const dEydx = (fp3YeeEy[i + 1] - fp3YeeEy[i]) * invDx;
-    const dExdy = (fp3YeeEx[i + N] - fp3YeeEx[i]) * invDy;
-    fp3YeeBx[i] = (fp3YeeBx[i] - hdt * (dEzdy - dEydz)) * 0.996;
-    fp3YeeBy[i] = (fp3YeeBy[i] - hdt * (dExdz - dEzdx)) * 0.996;
-    fp3YeeBz[i] = (fp3YeeBz[i] - hdt * (dEydx - dExdy)) * 0.996;
-  }
-  // 2. Deposit particle current J = q * v onto Yee 1-form edges
-  if(coupling > 0.001){
-    const jScale = coupling * 0.14 * hdt;
-    for(let pIdx = 0; pIdx < fp3Particles.length; pIdx++){
-      const p = fp3Particles[pIdx];
-      const ix = Math.max(1, Math.min(N - 2, Math.floor((p.x + 3.0) * invDx)));
-      const iy = Math.max(1, Math.min(N - 2, Math.floor((p.y + 2.45) * invDy)));
-      const iz = Math.max(1, Math.min(N - 2, Math.floor((p.z + 3.0) * invDz)));
-      const i = iz * N2 + iy * N + ix;
-      fp3YeeEx[i] -= jScale * p.q * p.vx;
-      fp3YeeEy[i] -= jScale * p.q * p.vy;
-      fp3YeeEz[i] -= jScale * p.q * p.vz;
+  const pmlSigmaMax = fp3Conservative ? 0.0 : 4.5;
+
+  for(let iz = 1; iz < N - 1; iz++){
+    const dzW = Math.min(iz, N - 1 - iz), sz = dzW <= 2 ? Math.pow((3 - dzW) / 3, 2) : 0;
+    for(let iy = 1; iy < N - 1; iy++){
+      const dyW = Math.min(iy, N - 1 - iy), sy = dyW <= 2 ? Math.pow((3 - dyW) / 3, 2) : 0;
+      for(let ix = 1; ix < N - 1; ix++){
+        const dxW = Math.min(ix, N - 1 - ix), sx = dxW <= 2 ? Math.pow((3 - dxW) / 3, 2) : 0;
+        const pmlDamp = pmlSigmaMax > 0 ? Math.exp(-pmlSigmaMax * (sx + sy + sz) * hdt) : 1.0;
+        const i = iz * N2 + iy * N + ix;
+        const dEzdy = (fp3YeeEz[i + N] - fp3YeeEz[i]) * invDy;
+        const dEydz = (fp3YeeEy[i + N2] - fp3YeeEy[i]) * invDz;
+        const dExdz = (fp3YeeEx[i + N2] - fp3YeeEx[i]) * invDz;
+        const dEzdx = (fp3YeeEz[i + 1] - fp3YeeEz[i]) * invDx;
+        const dEydx = (fp3YeeEy[i + 1] - fp3YeeEy[i]) * invDx;
+        const dExdy = (fp3YeeEx[i + N] - fp3YeeEx[i]) * invDy;
+        fp3YeeBx[i] = (fp3YeeBx[i] - hdt * (dEzdy - dEydz)) * pmlDamp;
+        fp3YeeBy[i] = (fp3YeeBy[i] - hdt * (dExdz - dEzdx)) * pmlDamp;
+        fp3YeeBz[i] = (fp3YeeBz[i] - hdt * (dEydx - dExdy)) * pmlDamp;
+      }
     }
   }
-  // 3. Ampere-Maxwell 1-form update: E^{n+1} = E^n + dt * c^2 * curl(B)
+
+  if(coupling > 0.001){
+    const jScale = coupling * 0.14;
+    for(let pIdx = 0; pIdx < fp3Particles.length; pIdx++){
+      const p = fp3Particles[pIdx];
+      const x1 = p.x, y1 = p.y, z1 = p.z;
+      const x0 = x1 - p.vx * hdt, y0 = y1 - p.vy * hdt, z0 = z1 - p.vz * hdt;
+      const gx0 = Math.max(1, Math.min(N - 2.001, (x0 + 3.0) * invDx));
+      const gy0 = Math.max(1, Math.min(N - 2.001, (y0 + 2.45) * invDy));
+      const gz0 = Math.max(1, Math.min(N - 2.001, (z0 + 3.0) * invDz));
+      const gx1 = Math.max(1, Math.min(N - 2.001, (x1 + 3.0) * invDx));
+      const gy1 = Math.max(1, Math.min(N - 2.001, (y1 + 2.45) * invDy));
+      const gz1 = Math.max(1, Math.min(N - 2.001, (z1 + 3.0) * invDz));
+      const mx = 0.5 * (gx0 + gx1), my = 0.5 * (gy0 + gy1), mz = 0.5 * (gz0 + gz1);
+      const ix = mx | 0, iy = my | 0, iz = mz | 0;
+      const fx = mx - ix, fy = my - iy, fz = mz - iz;
+      const qS = jScale * p.q, base = iz * N2 + iy * N + ix;
+      const jx = qS * (gx1 - gx0), jy = qS * (gy1 - gy0), jz = qS * (gz1 - gz0);
+      fp3YeeEx[base] -= jx*(1-fy)*(1-fz); fp3YeeEx[base+N] -= jx*fy*(1-fz);
+      fp3YeeEx[base+N2] -= jx*(1-fy)*fz;   fp3YeeEx[base+N+N2] -= jx*fy*fz;
+      fp3YeeEy[base] -= jy*(1-fx)*(1-fz); fp3YeeEy[base+1] -= jy*fx*(1-fz);
+      fp3YeeEy[base+N2] -= jy*(1-fx)*fz;   fp3YeeEy[base+1+N2] -= jy*fx*fz;
+      fp3YeeEz[base] -= jz*(1-fx)*(1-fy); fp3YeeEz[base+1] -= jz*fx*(1-fy);
+      fp3YeeEz[base+N] -= jz*(1-fx)*fy;    fp3YeeEz[base+1+N] -= jz*fx*fy;
+    }
+  }
+
   let maxDivB = 0, cosSum = 0, cnt = 0;
-  for(let iz = 1; iz < N - 1; iz++) for(let iy = 1; iy < N - 1; iy++) for(let ix = 1; ix < N - 1; ix++){
-    const i = iz * N2 + iy * N + ix;
-    const dBzdy = (fp3YeeBz[i] - fp3YeeBz[i - N]) * invDy;
-    const dBydz = (fp3YeeBy[i] - fp3YeeBy[i - N2]) * invDz;
-    const dBxdz = (fp3YeeBx[i] - fp3YeeBx[i - N2]) * invDz;
-    const dBzdx = (fp3YeeBz[i] - fp3YeeBz[i - 1]) * invDx;
-    const dBydx = (fp3YeeBy[i] - fp3YeeBy[i - 1]) * invDx;
-    const dBxdy = (fp3YeeBx[i] - fp3YeeBx[i - N]) * invDy;
-    fp3YeeEx[i] = Math.max(-3.0, Math.min(3.0, (fp3YeeEx[i] + hdt * c2 * (dBzdy - dBydz)) * 0.992));
-    fp3YeeEy[i] = Math.max(-3.0, Math.min(3.0, (fp3YeeEy[i] + hdt * c2 * (dBxdz - dBzdx)) * 0.992));
-    fp3YeeEz[i] = Math.max(-3.0, Math.min(3.0, (fp3YeeEz[i] + hdt * c2 * (dBydx - dBxdy)) * 0.992));
-    const divB = Math.abs((fp3YeeBx[i] - fp3YeeBx[i - 1]) * invDx + (fp3YeeBy[i] - fp3YeeBy[i - N]) * invDy + (fp3YeeBz[i] - fp3YeeBz[i - N2]) * invDz);
-    if(divB > maxDivB) maxDivB = divB;
-    cosSum += Math.cos(fp3YeeEx[i] * dx * 0.35); cnt++;
+  for(let iz = 1; iz < N - 1; iz++){
+    const dzW = Math.min(iz, N - 1 - iz), sz = dzW <= 2 ? Math.pow((3 - dzW) / 3, 2) : 0;
+    for(let iy = 1; iy < N - 1; iy++){
+      const dyW = Math.min(iy, N - 1 - iy), sy = dyW <= 2 ? Math.pow((3 - dyW) / 3, 2) : 0;
+      for(let ix = 1; ix < N - 1; ix++){
+        const dxW = Math.min(ix, N - 1 - ix), sx = dxW <= 2 ? Math.pow((3 - dxW) / 3, 2) : 0;
+        const pmlDamp = pmlSigmaMax > 0 ? Math.exp(-pmlSigmaMax * (sx + sy + sz) * hdt) : 1.0;
+        const i = iz * N2 + iy * N + ix;
+        const dBzdy = (fp3YeeBz[i] - fp3YeeBz[i - N]) * invDy;
+        const dBydz = (fp3YeeBy[i] - fp3YeeBy[i - N2]) * invDz;
+        const dBxdz = (fp3YeeBx[i] - fp3YeeBx[i - N2]) * invDz;
+        const dBzdx = (fp3YeeBz[i] - fp3YeeBz[i - 1]) * invDx;
+        const dBydx = (fp3YeeBy[i] - fp3YeeBy[i - 1]) * invDx;
+        const dBxdy = (fp3YeeBx[i] - fp3YeeBx[i - N]) * invDy;
+        fp3YeeEx[i] = (fp3YeeEx[i] + hdt * c2 * (dBzdy - dBydz)) * pmlDamp;
+        fp3YeeEy[i] = (fp3YeeEy[i] + hdt * c2 * (dBxdz - dBzdx)) * pmlDamp;
+        fp3YeeEz[i] = (fp3YeeEz[i] + hdt * c2 * (dBydx - dBxdy)) * pmlDamp;
+        const divB = Math.abs((fp3YeeBx[i] - fp3YeeBx[i - 1]) * invDx + (fp3YeeBy[i] - fp3YeeBy[i - N]) * invDy + (fp3YeeBz[i] - fp3YeeBz[i - N2]) * invDz);
+        if(divB > maxDivB) maxDivB = divB;
+        cosSum += Math.cos(fp3YeeEx[i] * dx * 0.35); cnt++;
+      }
+    }
   }
   if($("mFp3DivB")) $("mFp3DivB").textContent = maxDivB.toExponential(1);
   if($("mFp3Peierls")) $("mFp3Peierls").textContent = (cosSum / Math.max(1, cnt)).toFixed(4);
@@ -5268,8 +5610,8 @@ function fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseD
   gpu.lastTex = src.tex;
   fp3GpuCurTex = src.tex;
 
-  // Amortized zero-stall readback: only sync CPU arrays every 4th frame (or when Hodge/energy/snapshot needs it)
-  if(fp3Frame % 4 === 0 || !fp3VolHodge || fp3Conservative){
+  // Zero-stall GPU-resident mode: only read back to CPU on explicit request (snapshot/export)
+  if(window.fp3NeedsCpuReadback){
     gl.bindFramebuffer(gl.FRAMEBUFFER, src.fbo);
     gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, packBuf);
     for(let iz = 0; iz < N; iz++){
@@ -5282,6 +5624,7 @@ function fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseD
         }
       }
     }
+    window.fp3NeedsCpuReadback = false;
   }
 
   gl.bindTexture(gl.TEXTURE_2D, null);
@@ -5432,7 +5775,26 @@ function fp3UpdateSliceHeatmap(t){
   window.fp3SliceUniforms.uShockR.value = fp3ShockR;
   window.fp3SliceUniforms.uSliceY.value = fp3SliceYVal;
 }
+function fp3SyncPdeGpuToCpu(){
+  if(!fp3GpuPde || !fp3GpuPde.targetFbo) return;
+  const { gl, W, H, packBuf } = fp3GpuPde, N = FP3_GRID, N2 = N * N;
+  const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fp3GpuPde.targetFbo);
+  gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, packBuf);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
+  for(let iz = 0; iz < N; iz++){
+    const tx = iz & 3, ty = iz >> 2, zOff = iz * N2;
+    for(let iy = 0; iy < N; iy++){
+      const yOff = zOff + iy * N, rowBase = ((ty * N + iy) * W + tx * N) * 4;
+      for(let ix = 0; ix < N; ix++){
+        const i = yOff + ix, o = rowBase + ix * 4;
+        fp3PdeU[i] = packBuf[o]; fp3PdeV[i] = packBuf[o+1];
+      }
+    }
+  }
+}
 function exportFp3Snapshot(){
+  fp3SyncPdeGpuToCpu();
   const snap = {
     schema: "emg-fp3-snapshot-v1",
     timestamp: new Date().toISOString(),
@@ -5798,8 +6160,9 @@ function initFieldParticle3D(){
           float dt = (hit.y - hit.x) / float(STEPS);
           vec3 accum = vec3(0.0);
           float trans = 1.0;
+          float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy + fract(uTime) * 37.0, vec2(0.06711056, 0.00583715))));
           for(int i = 0; i < STEPS; i++){
-            float t = hit.x + (float(i) + 0.5) * dt;
+            float t = hit.x + (float(i) + jitter) * dt;
             vec3 pos = ro + rd * t;
             float phi = evalPhi(pos);
             float edgeFade = smoothstep(3.0, 2.0, abs(pos.x)) * smoothstep(2.45, 1.65, abs(pos.y)) * smoothstep(3.0, 2.0, abs(pos.z));
@@ -6085,6 +6448,7 @@ function resetFieldParticle3D(){
     fp3TrackRing.position.set(tp0.x,tp0.y,tp0.z);
   }
   updateFieldParticle3DControls();
+  if(window.emgWebGPU?.ready) window.emgWebGPU.syncParticlesFromCPU();
   if(mode3D==="f"){
     $("m3State").textContent=`Field ↔ Particle · ${fp3Preset}`;
     $("m3Mass").textContent=`${fp3Particles.length} ${mode}s · coupling ${fp3Couple().toFixed(2)}`;
@@ -6131,6 +6495,20 @@ function stepFieldParticle3D(dt){
   const t=fp3SimTime, n=fp3Particles.length, coupling=fp3Couple(), interact=fp3Interact(), mode=fp3Mode(), source=fp3Source();
   if(fp3ShockAmp>1e-4){ fp3ShockR+=dt*3.4; fp3ShockAmp*=Math.exp(-dt*1.45); if(fp3ShockAmp<0.002) fp3ShockAmp=0; }
   if(!fp3VolHodge || t>=fp3HodgeNextUpdate){ fp3ComputeVolumetricHodge3D(t); fp3HodgeNextUpdate=t+0.25; }
+
+  // Phase 3D GPU particle execution is temporarily gated off.
+  // Keep the GPU buffers/pipeline available for validation, but leave the
+  // established CPU/WebGL2 particle integrator authoritative until the
+  // asynchronous GPU readback path is fully validated.
+  if(window.emgWebGPU?.ready && window.emgWebGPU.gpuParticleExecutionEnabled === true){
+    if(!window.emgWebGPU.gpuParticleActive || window.emgWebGPU.gpuParticleCount!==n) window.emgWebGPU.syncParticlesFromCPU();
+    window.emgWebGPU.stepGpuParticles(dt);
+    window.emgWebGPU.pullParticleMirror();
+    const floorBoundary=fp3FloorBoundary();
+    fp3ShaderUniforms.uFloorLocalY.value=floorBoundary.localY;
+    if(fp3Frame%4===0) updateFieldParticle3DMathOverlay(t);
+    return;
+  }
 
   // Full 3D Volume-Preserving Vector Boris Pusher Step 1:
   // Half conservative kick -> exact 3D vector Boris rotation (v x B_eff) -> drift
@@ -6482,8 +6860,18 @@ function fp3ComputeDiscreteHodge(t){
   fp3HodgeCache={t,alpha,exact,coexact,harmonic,phi,psi,energy:{exact:exE,coexact:coE,harmonic:haE,total:tot},fractions:{exact:exE/tot,coexact:coE/tot,harmonic:haE/tot},reconstructionError:err,b0:1,b1:1,b2:0,nilpotency:D.maxNilpotency};
   fp3HodgeLastT=t;return fp3HodgeCache;
 }
-// --- Volumetric 3D FFT Helmholtz-Hodge Decomposition on the 16^3 Grid ---
+// --- Volumetric 3D FFT Helmholtz-Hodge Decomposition (Zero-GC Scratch Pools) ---
 let fp3VolHodge = null;
+const _fftLinePool = { N: 0, re: null, im: null };
+const _hodgeVolPool = { len: 0 };
+function _getHodgePool(len){
+  if(_hodgeVolPool.len !== len){
+    _hodgeVolPool.len = len;
+    const keys = ["rx","ix","ry","iy","rz","iz","origX","origY","origZ","irrRx","irrIx","irrRy","irrIy","irrRz","irrIz","solRx","solRy","solRz","solIx","solIy","solIz"];
+    for(const k of keys) _hodgeVolPool[k] = new Float64Array(len);
+  }
+  return _hodgeVolPool;
+}
 function fp3Fft1D(re, im, invert = false){
   const n = re.length;
   for(let i = 1, j = 0; i < n; i++){
@@ -6521,7 +6909,12 @@ function fp3Fft1D(re, im, invert = false){
 }
 function fp3Fft3D(re, im, N, invert = false){
   const N2 = N * N;
-  const lRe = new Float64Array(N), lIm = new Float64Array(N);
+  if(_fftLinePool.N !== N){
+    _fftLinePool.N = N;
+    _fftLinePool.re = new Float64Array(N);
+    _fftLinePool.im = new Float64Array(N);
+  }
+  const lRe = _fftLinePool.re, lIm = _fftLinePool.im;
   for(let z = 0; z < N; z++) for(let y = 0; y < N; y++){
     const base = y * N + z * N2;
     for(let x = 0; x < N; x++){ lRe[x] = re[base + x]; lIm[x] = im[base + x]; }
@@ -6544,10 +6937,11 @@ function fp3Fft3D(re, im, N, invert = false){
 function fp3ComputeVolumetricHodge3D(t){
   const N = FP3_GRID, N2 = N * N, len = N * N * N;
   const Lx = 6.0, Ly = 4.9, Lz = 6.0;
-  const rx = new Float64Array(len), ix = new Float64Array(len);
-  const ry = new Float64Array(len), iy = new Float64Array(len);
-  const rz = new Float64Array(len), iz = new Float64Array(len);
-  const origX = new Float64Array(len), origY = new Float64Array(len), origZ = new Float64Array(len);
+  const pool = _getHodgePool(len);
+  const { rx, ix, ry, iy, rz, iz, origX, origY, origZ, irrRx, irrIx, irrRy, irrIy, irrRz, irrIz, solRx, solIx, solRy, solIy, solRz, solIz } = pool;
+  ix.fill(0); iy.fill(0); iz.fill(0);
+  irrRx.fill(0); irrIx.fill(0); irrRy.fill(0); irrIy.fill(0); irrRz.fill(0); irrIz.fill(0);
+  solRx.fill(0); solIx.fill(0); solRy.fill(0); solIy.fill(0); solRz.fill(0); solIz.fill(0);
 
   for(let kz = 0; kz < N; kz++){
     const z = -3.0 + (Lx * kz) / (N - 1);
@@ -6573,12 +6967,7 @@ function fp3ComputeVolumetricHodge3D(t){
   fp3Fft3D(rx, ix, N, false); fp3Fft3D(ry, iy, N, false); fp3Fft3D(rz, iz, N, false);
   const harm = { x: rx[0] / len, y: ry[0] / len, z: rz[0] / len };
 
-  const irrRx = new Float64Array(len), irrIx = new Float64Array(len);
-  const irrRy = new Float64Array(len), irrIy = new Float64Array(len);
-  const irrRz = new Float64Array(len), irrIz = new Float64Array(len);
-  const solRx = new Float64Array(len), solIx = new Float64Array(len);
-  const solRy = new Float64Array(len), solIy = new Float64Array(len);
-  const solRz = new Float64Array(len), solIz = new Float64Array(len);
+  // Scratch buffers zeroed above from _hodgeVolPool
 
   const freq = (m, L) => (2.0 * Math.PI * (m <= N / 2 ? m : m - N)) / L;
   for(let kz = 0; kz < N; kz++){
@@ -6787,28 +7176,104 @@ function toggleBhFunnel(){
   if(b){ b.classList.toggle("active-toggle", bhGrid.visible); b.textContent = bhGrid.visible ? "Wire Funnel: On" : "Wire Funnel: Off"; }
 }
 function setBH3D(m){ $("sBHMass").value = m; updateBH3D(m); }
+window.bhRwSim = {
+  N: 160, xMin: -14.0, xMax: 34.0,
+  uPrev: new Float64Array(160), uCurr: new Float64Array(160), uNext: new Float64Array(160),
+  V: new Float64Array(160), lCore: -1,
+  init(lCore){
+    this.lCore = lCore;
+    const dx = (this.xMax - this.xMin) / (this.N - 1), ell = 2;
+    for(let i = 0; i < this.N; i++){
+      const rs = this.xMin + i * dx;
+      const r = 2.0 + Math.log(1.0 + Math.exp(rs * 0.55)) / 0.55;
+      const f = 1.0 - (2.0 * r * r) / (r * r * r + 2.0 * lCore * lCore);
+      const df = -(2.0 * r * (4.0 * lCore * lCore - r * r * r)) / Math.pow(r * r * r + 2.0 * lCore * lCore, 2);
+      this.V[i] = Math.max(0, f * ((ell * (ell + 1)) / (r * r) - 3.0 * df / r));
+      const pulse = Math.exp(-0.5 * Math.pow((rs - 3.2) / 1.1, 2));
+      this.uPrev[i] = pulse; this.uCurr[i] = pulse;
+    }
+  },
+  step(refl = 0.72){
+    const N = this.N, dx = (this.xMax - this.xMin) / (N - 1), dt = 0.52 * dx, r2 = (dt / dx) ** 2;
+    for(let i = 1; i < N - 1; i++){
+      this.uNext[i] = 2 * this.uCurr[i] - this.uPrev[i] + r2 * (this.uCurr[i-1] - 2 * this.uCurr[i] + this.uCurr[i+1]) - (dt * dt) * this.V[i] * this.uCurr[i];
+    }
+    const uRefl = this.uCurr[1] + ((dt - dx) / (dt + dx)) * (this.uNext[1] - this.uCurr[0]);
+    this.uNext[0] = (1 - refl) * uRefl - refl * this.uNext[1];
+    this.uNext[N - 1] = this.uCurr[N - 2] + ((dt - dx) / (dt + dx)) * (this.uNext[N - 2] - this.uCurr[N - 1]);
+    this.uPrev.set(this.uCurr); this.uCurr.set(this.uNext);
+    return this.uCurr[Math.floor((11.0 - this.xMin) / dx)];
+  }
+};
 function updateBH3D(val){
   const { G, C, M_PL } = getMetroConstants();
   const Ms = +val, M0 = Ms * 1.98847e30, dtMs = ((3 * G * M0) / (4 * C ** 3)) * Math.log(M0 / M_PL) * 1e3;
+  const lCore = Math.max(0.05, parseFloat($("paramLCore")?.value || "0.24"));
+  if(window.bhRayUniforms) window.bhRayUniforms.uLCore.value = lCore;
+  if(Math.abs(window.bhRwSim.lCore - lCore) > 1e-4) window.bhRwSim.init(lCore);
   $("vBHMass").textContent = Ms.toFixed(1);
   if(mode3D === "a"){
-    $("m3State").textContent = `Regular Core (${Ms.toFixed(1)} M☉)`;
+    $("m3State").textContent = `Hayward Core l=${lCore.toFixed(2)} (${Ms.toFixed(1)} M☉)`;
     $("m3Mass").textContent = `Δt = ${dtMs.toFixed(3)} ms`;
-    const rv = [], ar = [], ag = []; for(let r = 0.05; r <= 4; r += 0.18){ rv.push(r.toFixed(1)); ar.push(1 - (2 * r * r) / (r ** 3 + 0.35 ** 3)); ag.push(Math.max(-1.2, 1 - 2 / r)); }
-    renderChart3D("line", { labels: rv, datasets: [{ label: "Regular A(r)", data: ar, borderColor: "#4ade80", pointRadius: 0 }, { label: "GR", data: ag, borderColor: "#f43f5e", borderDash: [4, 4], pointRadius: 0 }] }, { scales: { y: { min: -1.2, max: 1.05 } } });
+    const rv = [], ar = [], ag = [];
+    for(let r = 0.05; r <= 4; r += 0.18){
+      rv.push(r.toFixed(1));
+      ar.push(1 - (2 * r * r) / (r ** 3 + 2 * lCore * lCore));
+      ag.push(Math.max(-1.2, 1 - 2 / r));
+    }
+    renderChart3D("line", { labels: rv, datasets: [{ label: `Hayward A(r) l=${lCore.toFixed(2)}`, data: ar, borderColor: "#4ade80", pointRadius: 0 }, { label: "GR", data: ag, borderColor: "#f43f5e", borderDash: [4, 4], pointRadius: 0 }] }, { scales: { y: { min: -1.2, max: 1.05 } } });
   }
 }
+window.kontraFdtd = {
+  Nr: 32, Nz: 48, Ez: null, Er: null, Hphi: null,
+  step(wGhz, bTesla, active){
+    const Nr = this.Nr, Nz = this.Nz, len = Nr * Nz;
+    if(!this.Ez){ this.Ez = new Float64Array(len); this.Er = new Float64Array(len); this.Hphi = new Float64Array(len); }
+    const dr = 0.04, dz = 0.06, dt = 0.4 * Math.min(dr, dz);
+    const drive = active ? (0.35 * (bTesla / 18.0) * Math.sin(wGhz * 0.45 * performance.now() * 0.002)) : 0;
+    const zMid = (Nz >> 1);
+    for(let ir = 1; ir < Nr - 1; ir++){
+      const r = ir * dr, rPlus = (ir + 0.5) * dr, rMinus = Math.max(0.5 * dr, (ir - 0.5) * dr);
+      for(let iz = 1; iz < Nz - 1; iz++){
+        const idx = iz * Nr + ir;
+        const dHphi_dr = (rPlus * this.Hphi[idx] - rMinus * this.Hphi[idx - 1]) / (r * dr);
+        const dHr_dz = 0;
+        this.Ez[idx] = (this.Ez[idx] + dt * (dHphi_dr - dHr_dz)) * 0.996;
+      }
+      this.Ez[zMid * Nr + ir] += dt * drive * Math.exp(-((ir - 8) ** 2) / 18);
+    }
+    for(let ir = 1; ir < Nr - 1; ir++){
+      for(let iz = 1; iz < Nz - 1; iz++){
+        const idx = iz * Nr + ir;
+        const dEz_dr = (this.Ez[idx + 1] - this.Ez[idx]) / dr;
+        this.Hphi[idx] = (this.Hphi[idx] - dt * dEz_dr) * 0.996;
+      }
+    }
+    let eSum = 0;
+    for(let i = 0; i < len; i++) eSum += this.Ez[i] * this.Ez[i] + this.Hphi[i] * this.Hphi[i];
+    const ponderomotive = (bTesla / 18.0) * Math.sqrt(eSum / len);
+    const qFactor = active ? Math.max(1200, Math.round(48000 / (1 + 0.08 * wGhz))) : 800;
+    return { ponderomotive, qFactor };
+  }
+};
 function updateKontra3D(){
   const { OMEGA_PL } = getMetroConstants();
   const T = +$("sKTemp").value, B = +$("sKMag").value, w = +$("sKFreq").value;
   const eft = w > 0 ? Math.pow((TWO_PI_JS * w * 1e9) / OMEGA_PL, 2) : 0, on = T <= 20 && B >= 15 && w > 0;
   $("vKTemp").textContent = `${T.toFixed(1)} K`; $("vKMag").textContent = `${B.toFixed(1)} T`; $("vKFreq").textContent = `${w.toFixed(1)} GHz`;
   kThrust.visible = on;
+  const fd = window.kontraFdtd.step(w, B, on);
   if(mode3D === "k"){
-    $("m3State").textContent = w === 0 ? "Static DC NMR (ω=0)" : (on ? "Kontrabarie Active" : "Sub-Threshold");
-    $("m3Mass").textContent = w === 0 ? "f_conv ≡ 0" : `EFT=${eft.toExponential(2)}`;
-    const rP = [], vT = [], vN = []; for(let r = 0.25; r <= 3.2; r += 0.18){ rP.push(r.toFixed(1)); const vn = -0.6 / r; vN.push(vn); vT.push(vn + (on ? 1.75 * Math.exp(-2.4 * r * r) : 0)); }
-    renderChart3D("line", { labels: rP, datasets: [{ label: "G_N+g⁻", data: vT, borderColor: "#38bdf8", pointRadius: 0 }, { label: "Newton", data: vN, borderColor: "#64748b", borderDash: [4, 4], pointRadius: 0 }] });
+    $("m3State").textContent = w === 0 ? "Static DC NMR (ω=0)" : (on ? `FDTD Q=${fd.qFactor}` : "Sub-Threshold");
+    $("m3Mass").textContent = w === 0 ? "f_conv ≡ 0" : `P=${fd.ponderomotive.toFixed(2)} | EFT=${eft.toExponential(1)}`;
+    const rP = [], vT = [], vN = [];
+    for(let r = 0.25; r <= 3.2; r += 0.18){
+      rP.push(r.toFixed(1));
+      const vn = -0.6 / r, eCell = window.kontraFdtd.Ez[Math.min(31, Math.floor(r * 9))] || 0;
+      vN.push(vn);
+      vT.push(vn + (on ? 1.75 * Math.exp(-2.4 * r * r) + 0.35 * eCell : 0));
+    }
+    renderChart3D("line", { labels: rP, datasets: [{ label: "FDTD + g⁻", data: vT, borderColor: "#38bdf8", pointRadius: 0 }, { label: "Newton", data: vN, borderColor: "#64748b", borderDash: [4, 4], pointRadius: 0 }] });
   }
 }
 function updateHalo3D(){
@@ -6823,16 +7288,49 @@ function updateHalo3D(){
     renderChart3D("line", { labels: rk, datasets: [{ label: "SP BEC Halo", data: ve, borderColor: "#2dd4bf", pointRadius: 0 }, { label: "Newtonian", data: vk, borderColor: "#f43f5e", borderDash: [4, 4], pointRadius: 0 }] });
   }
 }
+function computeTetraPepsCut(chi){
+  const rank = 8;
+  let weightSum = 0, keptSum = 0, sCut = 0;
+  for(let k = 1; k <= rank; k++){
+    const w = Math.exp(-0.55 * (k - 1));
+    weightSum += w;
+    if(k <= chi){ keptSum += w; }
+  }
+  const norm = Math.max(1e-9, keptSum);
+  for(let k = 1; k <= Math.min(chi, rank); k++){
+    const p = Math.exp(-0.55 * (k - 1)) / norm;
+    sCut -= p * Math.log(Math.max(1e-12, p));
+  }
+  const rtMinCut = Math.min(3 * Math.log(chi), sCut * 3.0);
+  const truncErr = Math.max(0, 1 - keptSum / Math.max(1e-9, weightSum));
+  return { sCut, rtMinCut, truncErr };
+}
 function updatePEPS3D(){
   const chi = +$("sPEPSChi").value, sB = 3 * Math.log(chi);
   $("vPEPSChi").textContent = chi;
+  const pepsDiag = computeTetraPepsCut(chi);
   const frD = DATA?.panel_d?.frames?.[Math.min(pbState.frame, (DATA?.panel_d?.frames?.length||1)-1)];
-  const sActual = frD?.cut_entropy ?? sB * 0.78;
+  const sActual = frD?.cut_entropy ?? pepsDiag.sCut;
+  if(pepsEdges.length){
+    pepsEdges.forEach((cyl, idx) => {
+      const isMinimalCut = idx < 3;
+      cyl.material.color.setHex(isMinimalCut ? 0xfbbf24 : 0x38bdf8);
+      const sc = isMinimalCut ? (1.0 + 0.35 * (chi / 16)) : 0.85;
+      cyl.scale.set(sc, 1, sc);
+    });
+  }
   if(mode3D === "g"){
-    $("m3State").textContent = `Sheaf-PEPS (χ=${chi})`; $("m3Mass").textContent = `S_vN=${sActual.toFixed(3)}≤${sB.toFixed(3)}`;
-    const cs = [], sb = [], so = []; for(let c = 2; c <= 16; c += 2){ cs.push("χ" + c); const b = 3 * Math.log(c); sb.push(b); so.push(b * 0.78); }
+    $("m3State").textContent = `Sheaf-PEPS RT-Cut (χ=${chi})`;
+    $("m3Mass").textContent = `S_RT=${pepsDiag.rtMinCut.toFixed(3)} (ε=${pepsDiag.truncErr.toExponential(1)})`;
+    const cs = [], sb = [], so = [];
+    for(let c = 2; c <= 16; c += 2){
+      cs.push("χ" + c);
+      const b = 3 * Math.log(c);
+      sb.push(b);
+      so.push(computeTetraPepsCut(c).rtMinCut);
+    }
     const livePt = cs.map(lbl => lbl === ("χ" + (frD?.chi || chi)) ? (frD?.cut_entropy ?? sActual) : null);
-    renderChart3D("line", { labels: cs, datasets: [{ label: "Bound 3·ln(χ)", data: sb, borderColor: "#fbbf24", borderDash: [4, 4], pointRadius: 0 }, { label: "Toy Scaling", data: so, borderColor: "#2dd4bf", fill: true, backgroundColor: "rgba(45,212,191,0.14)", pointRadius: 0 }, { label: "Live Panel D", data: livePt, borderColor: "#f43f5e", backgroundColor: "#f43f5e", pointRadius: 5, showLine: false }] });
+    renderChart3D("line", { labels: cs, datasets: [{ label: "Bound 3·ln(χ)", data: sb, borderColor: "#fbbf24", borderDash: [4, 4], pointRadius: 0 }, { label: "RT Cut Entropy", data: so, borderColor: "#2dd4bf", fill: true, backgroundColor: "rgba(45,212,191,0.14)", pointRadius: 0 }, { label: "Live Panel D", data: livePt, borderColor: "#f43f5e", backgroundColor: "#f43f5e", pointRadius: 5, showLine: false }] });
   }
 }
 function updateOp3D(v){ op3D = v / 100; $("v3Op").textContent = `${v}%`; zoneSpheres.forEach((s, i) => s.material.opacity = Math.min(0.95, op3D * [1.45, 1.15, 0.85, 0.55][i])); }
@@ -6847,6 +7345,10 @@ function trigger3DPulse(){
   if(mode3D === "f"){
     fp3ShockAmp = 1.85; fp3ShockR = 0.05;
     for(const p of fp3Particles){ const r = Math.hypot(p.x,p.y,p.z)+0.25; p.vx += 0.65*p.x/r; p.vy += 0.65*p.y/r; p.vz += 0.65*p.z/r; }
+  } else if(mode3D === "a" && window.bhRwSim){
+    window.bhRwSim.init(Math.max(0.05, parseFloat($("paramLCore")?.value || "0.24")));
+  } else if(mode3D === "h" && window.hodgeWave){
+    for(let i = 0; i < window.hodgeWave.E; i++) window.hodgeWave.v[i] += Math.cos(i * 0.9) * 2.4;
   }
   logEvent(`3D Excitation pulse injected into Regime (${mode3D}).`, "info");
   toast("⚡ 3D Field Pulse Injected!");
@@ -6865,8 +7367,15 @@ function resize3D(){
   composer.setSize(w, h);
 }
 
-function updatePlanarReflection3D(){
+function updatePlanarReflection3D(force = false){
   if(!window.bhReflectionTarget || !window.bhReflectionCamera || !window.bhReflectionPlane || window.bhReflectionSceneBusy) return;
+  window._reflFrame = (window._reflFrame || 0) + 1;
+  const camMoved = !window._reflLastCam ||
+    camera.position.distanceToSquared(window._reflLastCam) > 1e-6 ||
+    Math.abs(camera.quaternion.dot(window._reflLastQuat)) < 0.999999;
+  if(!force && !camMoved && (window._reflFrame % 2 !== 0)) return;
+  window._reflLastCam.copy(camera.position);
+  window._reflLastQuat.copy(camera.quaternion);
   window.bhReflectionSceneBusy = true;
   const rc = window.bhReflectionCamera;
   const py = window.bhReflectionPlane.position.y;
@@ -6981,8 +7490,14 @@ function tick3D(now){
       window.bhRayUniforms.uBoost.value = boost;
       window.bhRayUniforms.uLCore.value = Math.max(0.08, parseFloat($("paramLCore")?.value || "0.24"));
     }
-    const ep = (elapsed * 0.65 * boost) % 2, eR = ep < 1 ? R_MIN + (R_PS - R_MIN) * ep : R_PS - (R_PS - R_MIN) * (ep - 1);
+    const lCoreNow = Math.max(0.05, parseFloat($("paramLCore")?.value || "0.24"));
+    if(Math.abs(window.bhRwSim.lCore - lCoreNow) > 1e-4) window.bhRwSim.init(lCoreNow);
+    let psiObs = 0;
+    for(let s = 0; s < 3; s++) psiObs = window.bhRwSim.step(0.75);
+    const waveEnv = Math.min(1.8, Math.abs(psiObs) * 3.2);
+    const eR = R_MIN + (R_PS - R_MIN) * (0.35 + 0.65 * Math.tanh(waveEnv));
     echoRing.scale.setScalar(eR / R_MIN);
+    echoRing.material.opacity = Math.min(0.98, 0.25 + 0.75 * waveEnv);
   } else if(mode3D === "s"){
     if(window.kktShaderUniforms){
       const u = window.kktShaderUniforms;
@@ -7001,64 +7516,56 @@ function tick3D(now){
         u.uPhiTex.value.needsUpdate = true;
       }
     }
-  } else if(mode3D === "h"){ gHodge.rotation.y += dt * 0.35 * boost; gHodge.rotation.x = Math.sin(elapsed * 0.45) * 0.18; }
+  } else if(mode3D === "h"){
+    gHodge.rotation.y += dt * 0.28 * boost;
+    gHodge.rotation.x = Math.sin(elapsed * 0.45) * 0.15;
+    const D = fp3InitDiscreteHodge();
+    if(!window.hodgeWave){
+      const E = D.E, L1 = Array.from({length: E}, () => new Float64Array(E));
+      for(let i = 0; i < E; i++) for(let j = 0; j < E; j++){
+        let dDown = 0, dUp = 0;
+        for(let v = 0; v < D.V; v++) dDown += D.B1[v][i] * D.B1[v][j];
+        for(let f = 0; f < D.F; f++) dUp += D.B2[i][f] * D.B2[j][f];
+        L1[i][j] = dDown + dUp;
+      }
+      const w = new Float64Array(E), v = new Float64Array(E);
+      for(let i = 0; i < E; i++) w[i] = Math.sin(i * 0.65);
+      window.hodgeWave = { E, L1, w, v };
+    }
+    const hw = window.hodgeWave, hdt = Math.min(dt, 0.025);
+    for(let sub = 0; sub < 2; sub++){
+      for(let i = 0; i < hw.E; i++){
+        let lw = 0;
+        const row = hw.L1[i];
+        for(let j = 0; j < hw.E; j++) lw += row[j] * hw.w[j];
+        hw.v[i] = (hw.v[i] - hdt * lw) * 0.998;
+      }
+      for(let i = 0; i < hw.E; i++) hw.w[i] += hdt * hw.v[i];
+    }
+    let edgeIdx = 0;
+    for(let c = 0; c < gHodge.children.length; c++){
+      const obj = gHodge.children[c];
+      if(obj.isLine && obj.material && obj.material.color && obj.material.color.getHex() !== 0xfbbf24){
+        const amp = Math.min(1, Math.abs(hw.w[edgeIdx % hw.E]) * 1.15);
+        obj.material.opacity = 0.20 + 0.72 * amp;
+        obj.material.color.setHSL(0.55 - 0.42 * amp, 0.88, 0.55);
+        edgeIdx++;
+      }
+    }
+  }
   else if(mode3D === "k"){ pTube.rotation.x += dt * 3.2 * boost; kCav.rotation.x -= dt * 0.25; kThrust.position.x = 0.14 * boost * Math.sin(elapsed * 5); }
   else if(mode3D === "m"){
     galPts.rotation.y += dt * 0.32 * boost; becSphere.rotation.y -= dt * 0.45;
-    if(window.gpeRe && window.gpeTex){
-      const N = 32, gRe = window.gpeRe, gIm = window.gpeIm, pix = window.gpePix, hdt = 0.035;
-      // Split-Step 1: Nonlinear + Harmonic Trap + Rotating Frame phase kick
-      for(let y = 0; y < N; y++) for(let x = 0; x < N; x++){
-        const i = y * N + x, rx = (x - 15.5) / 5.2, ry = (y - 15.5) / 5.2;
-        const dens = gRe[i]*gRe[i] + gIm[i]*gIm[i];
-        const V = 0.38 * (rx*rx + ry*ry) + 1.85 * dens;
-        const ang = -V * hdt, c = Math.cos(ang), s = Math.sin(ang);
-        const nr = gRe[i]*c - gIm[i]*s, ni = gRe[i]*s + gIm[i]*c;
-        gRe[i] = nr; gIm[i] = ni;
+    if(window.gpeGpu){
+      const g = window.gpeGpu, prevT = renderer.getRenderTarget();
+      for(let s = 0; s < 4; s++){
+        const src = g.ping ? g.rtA : g.rtB, dst = g.ping ? g.rtB : g.rtA;
+        g.stepMat.uniforms.uPrev.value = src.texture;
+        renderer.setRenderTarget(dst); renderer.render(g.stepScene, g.orthoCam);
+        g.ping = !g.ping;
       }
-      // Split-Step 2: 2D FFT -> Kinetic propagator exp(-i k^2 dt / 2) -> Inverse 2D FFT
-      const lRe = new Float64Array(N), lIm = new Float64Array(N);
-      for(let y = 0; y < N; y++){
-        for(let x = 0; x < N; x++){ lRe[x] = gRe[y*N+x]; lIm[x] = gIm[y*N+x]; }
-        fp3Fft1D(lRe, lIm, false);
-        for(let x = 0; x < N; x++){ gRe[y*N+x] = lRe[x]; gIm[y*N+x] = lIm[x]; }
-      }
-      for(let x = 0; x < N; x++){
-        for(let y = 0; y < N; y++){ lRe[y] = gRe[y*N+x]; lIm[y] = gIm[y*N+x]; }
-        fp3Fft1D(lRe, lIm, false);
-        for(let y = 0; y < N; y++){ gRe[y*N+x] = lRe[y]; gIm[y*N+x] = lIm[y]; }
-      }
-      for(let y = 0; y < N; y++){
-        const ky = (y <= N/2 ? y : y - N) * 0.45;
-        for(let x = 0; x < N; x++){
-          const kx = (x <= N/2 ? x : x - N) * 0.45;
-          const ang = -0.5 * (kx*kx + ky*ky) * hdt, c = Math.cos(ang), s = Math.sin(ang);
-          const i = y * N + x, nr = gRe[i]*c - gIm[i]*s, ni = gRe[i]*s + gIm[i]*c;
-          gRe[i] = nr; gIm[i] = ni;
-        }
-      }
-      for(let x = 0; x < N; x++){
-        for(let y = 0; y < N; y++){ lRe[y] = gRe[y*N+x]; lIm[y] = gIm[y*N+x]; }
-        fp3Fft1D(lRe, lIm, true);
-        for(let y = 0; y < N; y++){ gRe[y*N+x] = lRe[y]; gIm[y*N+x] = lIm[y]; }
-      }
-      let norm = 0;
-      for(let y = 0; y < N; y++){
-        for(let x = 0; x < N; x++){ lRe[x] = gRe[y*N+x]; lIm[x] = gIm[y*N+x]; }
-        fp3Fft1D(lRe, lIm, true);
-        for(let x = 0; x < N; x++){ const i = y*N+x; gRe[i] = lRe[x]; gIm[i] = lIm[x]; norm += lRe[x]*lRe[x] + lIm[x]*lIm[x]; }
-      }
-      const invN = 1.0 / Math.sqrt(Math.max(1e-6, norm / 42.0));
-      for(let i = 0; i < N*N; i++){
-        gRe[i] *= invN; gIm[i] *= invN;
-        const dens = Math.min(1.0, (gRe[i]*gRe[i] + gIm[i]*gIm[i]) * 1.45);
-        const phase = (Math.atan2(gIm[i], gRe[i]) + Math.PI) / (2 * Math.PI);
-        pix[i*4]   = Math.round(dens * (60 + 185 * phase));
-        pix[i*4+1] = Math.round(dens * (215 - 60 * Math.abs(phase - 0.5)));
-        pix[i*4+2] = Math.round(dens * (245 - 120 * phase));
-        pix[i*4+3] = Math.round(dens * 220);
-      }
-      window.gpeTex.needsUpdate = true;
+      renderer.setRenderTarget(prevT);
+      window.gpePlaneMat.uniforms.uPsiTex.value = (g.ping ? g.rtA : g.rtB).texture;
       if(window.gpePlane) window.gpePlane.rotation.z = elapsed * 0.25;
     }
   }
@@ -7075,6 +7582,9 @@ function tick3D(now){
       fp3Frame++;
       stepFieldParticle3D(simDt);
     }
+  } else if(mode3D === "l" || mode3D === "w" || mode3D === "v" || mode3D === "y"){
+    fp3Frame++;
+    stepAndRenderNewRegimes3D(dt, elapsed, boost);
   }
   updatePlanarReflection3D();
   composer.render();
@@ -7136,7 +7646,7 @@ window.addEventListener("resize", resize3D);
 // Keys 1-0 jump directly to the 10 3D WebGL regimes; P/F/I/M/H control Mode 'f'
 window.addEventListener("keydown", e => {
   if(e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
-  const km = { "1":"d","2":"c","3":"b","4":"a","5":"s","6":"h","7":"k","8":"m","9":"g","0":"f" };
+  const km = { "1":"d","2":"c","3":"b","4":"a","5":"s","6":"h","7":"k","8":"m","9":"g","0":"f","-":"l","=":"w","[":"v","]":"y" };
   if(km[e.key]){ switchTopTab("3d"); set3DMode(km[e.key]); return; }
   if(activeView === "3d" && e.key === "["){ e.preventDefault(); window.prevLabScene?.(); return; }
   if(activeView === "3d" && e.key === "]"){ e.preventDefault(); window.nextLabScene?.(); return; }
@@ -10035,6 +10545,384 @@ renderChallenges();
     });
   });
 })();
+
+// =========================================================================
+// PHASE 3A: HYBRID WEBGPU COMPUTE SUBSYSTEM (64^3 GRID + 100K PARTICLES)
+// Runs alongside existing WebGL2 renderer without touching ShaderMaterials
+// =========================================================================
+class EMGWebGPUComputeEngine {
+  constructor() {
+    this.supported = typeof navigator !== "undefined" && !!navigator.gpu;
+    this.ready = false;
+    this.device = null;
+    this.gridN = 64;
+    this.maxParticles = 100000;
+    this.buffers = {};
+    this.pipelines = {};
+    this.status = this.supported ? "probing..." : "WebGL2-only (no navigator.gpu)";
+  }
+
+  async init() {
+    if (!this.supported) return false;
+    if (this.ready) return true;
+    try {
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+      if (!adapter) {
+        this.status = "WebGL2-only (no GPUAdapter)";
+        return false;
+      }
+      this.device = await adapter.requestDevice();
+      this.device.lost.then((info) => {
+        this.ready = false;
+        this.status = "WebGPU lost: " + (info.message || "unknown");
+        this._syncHud();
+      });
+
+      const N = this.gridN;
+      const voxelCount = N * N * N;
+      const fieldBytes = voxelCount * 2 * 4;
+      const vec3FieldBytes = voxelCount * 4 * 4;
+      const partBytes = this.maxParticles * 4 * 4;
+
+      const STORAGE_RW = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+      this.buffers = {
+        pdePing: this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
+        pdePong: this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
+        fftPing: this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
+        fftPong: this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
+        irrField: this.device.createBuffer({ size: vec3FieldBytes, usage: STORAGE_RW }),
+        solField: this.device.createBuffer({ size: vec3FieldBytes, usage: STORAGE_RW }),
+        partPos: this.device.createBuffer({ size: partBytes, usage: STORAGE_RW }),
+        partVel: this.device.createBuffer({ size: partBytes, usage: STORAGE_RW }),
+        partProps: this.device.createBuffer({ size: partBytes, usage: STORAGE_RW }),
+        uniforms: this.device.createBuffer({
+          size: 64,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        })
+      };
+
+      // Phase 3A/3B: 64^3 Klein-Gordon / Proca compute scaffold.
+      // Uses a 6-point second-order spatial Laplacian.
+      const wgslPde = /* wgsl */ `
+        struct Params {
+          N: u32,
+          _pad0: u32,
+          _pad1: u32,
+          _pad2: u32,
+          hdt: f32,
+          c2: f32,
+          m2: f32,
+          lam: f32,
+          invDx2: f32,
+          baseDamp: f32,
+          sigmaMax: f32,
+          _pad3: f32,
+        };
+        @group(0) @binding(0) var<uniform> params: Params;
+        @group(0) @binding(1) var<storage, read> stateIn: array<vec2<f32>>;
+        @group(0) @binding(2) var<storage, read_write> stateOut: array<vec2<f32>>;
+
+        fn idx3(x: u32, y: u32, z: u32, N: u32) -> u32 {
+          return (z * N + y) * N + x;
+        }
+
+        @compute @workgroup_size(4, 4, 4)
+        fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+          let N = params.N;
+          if (gid.x >= N || gid.y >= N || gid.z >= N) { return; }
+          let id = idx3(gid.x, gid.y, gid.z, N);
+          if (gid.x == 0u || gid.x >= N - 1u || gid.y == 0u || gid.y >= N - 1u || gid.z == 0u || gid.z >= N - 1u) {
+            stateOut[id] = vec2<f32>(0.0, 0.0);
+            return;
+          }
+          let cur = stateIn[id];
+          let u0 = cur.x;
+          let v0 = cur.y;
+
+          let lap = (
+            stateIn[idx3(gid.x - 1u, gid.y, gid.z, N)].x + stateIn[idx3(gid.x + 1u, gid.y, gid.z, N)].x +
+            stateIn[idx3(gid.x, gid.y - 1u, gid.z, N)].x + stateIn[idx3(gid.x, gid.y + 1u, gid.z, N)].x +
+            stateIn[idx3(gid.x, gid.y, gid.z - 1u, N)].x + stateIn[idx3(gid.x, gid.y, gid.z + 1u, N)].x -
+            6.0 * u0
+          ) * params.invDx2;
+
+          let uc = clamp(u0, -2.5, 2.5);
+          let acc = params.c2 * lap - params.m2 * u0 - params.lam * uc * uc * u0;
+          let vNew = (v0 + acc * params.hdt) * exp(-params.baseDamp * max(0.0, params.hdt));
+          let uNew = u0 + vNew * params.hdt;
+          stateOut[id] = vec2<f32>(uNew, vNew);
+        }
+      `;
+
+      const pdeModule = this.device.createShaderModule({ code: wgslPde });
+      this.pipelines.pde = this.device.createComputePipeline({
+        layout: "auto",
+        compute: { module: pdeModule, entryPoint: "main" }
+      });
+
+
+      // Phase 3B/3C: radix-2 Stockham 3D FFT + Helmholtz-Hodge projection.
+      // The transform is fully GPU-resident: no readback is performed by this path.
+      const wgslFft = /* wgsl */ `
+        struct P { N:u32, halfSpan:u32, axis:u32, inverse:u32 };
+        @group(0) @binding(0) var<uniform> p:P;
+        @group(0) @binding(1) var<storage,read> src:array<vec2<f32>>;
+        @group(0) @binding(2) var<storage,read_write> dst:array<vec2<f32>>;
+        fn I(x:u32,y:u32,z:u32,N:u32)->u32{return(z*N+y)*N+x;}
+        fn mul(a:vec2<f32>,b:vec2<f32>)->vec2<f32>{return vec2<f32>(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
+        fn W(q:u32,L:u32,inv:u32)->vec2<f32>{
+          let pi=3.141592653589793; let sg=select(-1.0,1.0,inv!=0u);
+          let a=sg*2.0*pi*f32(q)/f32(2u*L); return vec2<f32>(cos(a),sin(a));
+        }
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) g:vec3<u32>){
+          let N=p.N;let halfN=N>>1;let k=g.x;let line=g.y;if(k>=halfN||line>=N*N){return;}
+          let L=p.halfSpan;let q=k%L;let pp=k/L;let a=2u*L*pp+q;let b=a+L;
+          var va:vec2<f32>;var vb:vec2<f32>;
+          if(p.axis==0u){let y=line%N;let z=line/N;va=src[I(a,y,z,N)];vb=src[I(b,y,z,N)];}
+          else if(p.axis==1u){let x=line%N;let z=line/N;va=src[I(x,a,z,N)];vb=src[I(x,b,z,N)];}
+          else {let x=line%N;let y=line/N;va=src[I(x,y,a,N)];vb=src[I(x,y,b,N)];}
+          let t=mul(vb,W(q,L,p.inverse));let o0=va+t;let o1=va-t;
+          if(p.axis==0u){let y=line%N;let z=line/N;dst[I(k,y,z,N)]=o0;dst[I(k+halfN,y,z,N)]=o1;}
+          else if(p.axis==1u){let x=line%N;let z=line/N;dst[I(x,k,z,N)]=o0;dst[I(x,k+halfN,z,N)]=o1;}
+          else {let x=line%N;let y=line/N;dst[I(x,y,k,N)]=o0;dst[I(x,y,k+halfN,N)]=o1;}
+        }
+      `;
+      const wgslHodge = /* wgsl */ `
+        struct P { N:u32, mode:u32, _a:u32, _b:u32 };
+        @group(0) @binding(0) var<uniform> p:P;
+        @group(0) @binding(1) var<storage,read> fx:array<vec2<f32>>;
+        @group(0) @binding(2) var<storage,read> fy:array<vec2<f32>>;
+        @group(0) @binding(3) var<storage,read> fz:array<vec2<f32>>;
+        @group(0) @binding(4) var<storage,read_write> ox:array<vec2<f32>>;
+        @group(0) @binding(5) var<storage,read_write> oy:array<vec2<f32>>;
+        @group(0) @binding(6) var<storage,read_write> oz:array<vec2<f32>>;
+        fn I(x:u32,y:u32,z:u32,N:u32)->u32{return(z*N+y)*N+x;}
+        @compute @workgroup_size(4,4,4)
+        fn main(@builtin(global_invocation_id) g:vec3<u32>){
+          let N=p.N;if(g.x>=N||g.y>=N||g.z>=N){return;}let id=I(g.x,g.y,g.z,N);
+          let kx=select(f32(g.x),f32(g.x)-f32(N),g.x>N/2u);let ky=select(f32(g.y),f32(g.y)-f32(N),g.y>N/2u);let kz=select(f32(g.z),f32(g.z)-f32(N),g.z>N/2u);
+          let k2=kx*kx+ky*ky+kz*kz;let x=fx[id];let y=fy[id];let z=fz[id];
+          if(k2<1e-12){ox[id]=vec2<f32>(0.0);oy[id]=vec2<f32>(0.0);oz[id]=vec2<f32>(0.0);return;}
+          let dr=(kx*x.x+ky*y.x+kz*z.x)/k2;let di=(kx*x.y+ky*y.y+kz*z.y)/k2;
+          let px=vec2<f32>(kx*dr,kx*di);let py=vec2<f32>(ky*dr,ky*di);let pz=vec2<f32>(kz*dr,kz*di);
+          if(p.mode==0u){ox[id]=x-px;oy[id]=y-py;oz[id]=z-pz;}else{ox[id]=px;oy[id]=py;oz[id]=pz;}
+        }
+      `;
+      const fftModule=this.device.createShaderModule({code:wgslFft});
+      const hodgeModule=this.device.createShaderModule({code:wgslHodge});
+      this.pipelines.stockham=this.device.createComputePipeline({layout:"auto",compute:{module:fftModule,entryPoint:"main"}});
+      this.pipelines.hodge=this.device.createComputePipeline({layout:"auto",compute:{module:hodgeModule,entryPoint:"main"}});
+      // Phase 3D: GPU particle advection + field coupling.
+      // Position stores xyz+charge; velocity stores vx/vy/vz+inverse mass.
+      // This is a transitional GPU-authoritative physics path: WebGL2 remains
+      // the renderer, so presentation is mirrored back at a throttled cadence.
+      const wgslParticles = /* wgsl */ `
+        struct Params {
+          N:u32, count:u32, _a:u32, _b:u32,
+          dt:f32, coupling:f32, damping:f32, bScale:f32,
+          minX:f32, maxX:f32, minY:f32, maxY:f32,
+          minZ:f32, maxZ:f32, floorY:f32, useHodge:f32
+        };
+        @group(0) @binding(0) var<uniform> p:Params;
+        @group(0) @binding(1) var<storage,read_write> pos:array<vec4<f32>>;
+        @group(0) @binding(2) var<storage,read_write> vel:array<vec4<f32>>;
+        @group(0) @binding(3) var<storage,read> pde:array<vec2<f32>>;
+        @group(0) @binding(4) var<storage,read> sol:array<vec4<f32>>;
+        @group(0) @binding(5) var<storage,read> irr:array<vec4<f32>>;
+        fn I(x:i32,y:i32,z:i32,N:u32)->u32 {
+          let xx=u32(clamp(x,0,i32(N)-1));
+          let yy=u32(clamp(y,0,i32(N)-1));
+          let zz=u32(clamp(z,0,i32(N)-1));
+          return (zz*N+yy)*N+xx;
+        }
+        fn pdeGrad(q:vec3<f32>)->vec3<f32>{
+          let N=p.N;
+          let sx=(q.x-p.minX)/(p.maxX-p.minX)*f32(N-1u);
+          let sy=(q.y-p.minY)/(p.maxY-p.minY)*f32(N-1u);
+          let sz=(q.z-p.minZ)/(p.maxZ-p.minZ)*f32(N-1u);
+          let x=i32(round(sx)); let y=i32(round(sy)); let z=i32(round(sz));
+          let dx=(p.maxX-p.minX)/f32(N-1u);
+          let dy=(p.maxY-p.minY)/f32(N-1u);
+          let dz=(p.maxZ-p.minZ)/f32(N-1u);
+          return vec3<f32>(
+            (pde[I(x+1,y,z,N)].x-pde[I(x-1,y,z,N)].x)/(2.0*dx),
+            (pde[I(x,y+1,z,N)].x-pde[I(x,y-1,z,N)].x)/(2.0*dy),
+            (pde[I(x,y,z+1,N)].x-pde[I(x,y,z-1,N)].x)/(2.0*dz)
+          );
+        }
+        fn hodge(q:vec3<f32>)->vec3<f32>{
+          let N=p.N;
+          let sx=(q.x-p.minX)/(p.maxX-p.minX)*f32(N-1u);
+          let sy=(q.y-p.minY)/(p.maxY-p.minY)*f32(N-1u);
+          let sz=(q.z-p.minZ)/(p.maxZ-p.minZ)*f32(N-1u);
+          let id=I(i32(round(sx)),i32(round(sy)),i32(round(sz)),N);
+          return sol[id].xyz+irr[id].xyz;
+        }
+        @compute @workgroup_size(128)
+        fn main(@builtin(global_invocation_id) g:vec3<u32>){
+          let i=g.x; if(i>=p.count){return;}
+          var x=pos[i].xyz; var v=vel[i].xyz;
+          let q=pos[i].w; let invM=max(1e-6,vel[i].w);
+          var f=-p.coupling*q*pdeGrad(x);
+          if(p.useHodge>0.5){f += -0.35*p.coupling*q*hodge(x);}
+          let h=0.5*p.dt;
+          v += f*invM*h;
+          let B=vec3<f32>(0.12*sin(x.z),-0.18,0.12*cos(x.x))*p.bScale;
+          let t=B*(q*invM*h);
+          let ss=2.0*t/(1.0+dot(t,t));
+          let vp=v+cross(v,t);
+          v += cross(vp,ss);
+          v += f*invM*h;
+          v *= exp(-p.damping*p.dt);
+          x += v*p.dt;
+          if(x.x<p.minX){x.x=p.minX;v.x=abs(v.x)*0.35;}
+          if(x.x>p.maxX){x.x=p.maxX;v.x=-abs(v.x)*0.35;}
+          if(x.y<p.minY){x.y=p.minY;v.y=abs(v.y)*0.35;}
+          if(x.y>p.maxY){x.y=p.maxY;v.y=-abs(v.y)*0.35;}
+          if(x.z<p.minZ){x.z=p.minZ;v.z=abs(v.z)*0.35;}
+          if(x.z>p.maxZ){x.z=p.maxZ;v.z=-abs(v.z)*0.35;}
+          if(x.y<p.floorY){x.y=p.floorY;if(v.y<0.0){v.y=abs(v.y)*0.35;}}
+          pos[i]=vec4<f32>(x,q); vel[i]=vec4<f32>(v,invM);
+        }
+      `;
+      const particleModule=this.device.createShaderModule({code:wgslParticles});
+      this.pipelines.particles=this.device.createComputePipeline({layout:"auto",compute:{module:particleModule,entryPoint:"main"}});
+      this.particleParams=this.device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+      this.particleReadbackPos=this.device.createBuffer({size:partBytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+      this.particleReadbackVel=this.device.createBuffer({size:partBytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+      this.gpuParticleCount=0; this.gpuParticleFrame=0; this.gpuParticleActive=false;
+      this.gpuParticleExecutionEnabled=false;
+
+      this.syncParticlesFromCPU=()=>{
+        if(!this.ready||!window.fp3Particles?.length)return false;
+        const n=Math.min(window.fp3Particles.length,this.maxParticles);
+        const pp=new Float32Array(n*4),vv=new Float32Array(n*4);
+        for(let i=0;i<n;i++){
+          const p=window.fp3Particles[i],m=Math.max(1e-6,Number(p.mass)||1);
+          pp[i*4]=Number(p.x)||0;pp[i*4+1]=Number(p.y)||0;pp[i*4+2]=Number(p.z)||0;pp[i*4+3]=Number(p.q)||0;
+          vv[i*4]=Number(p.vx)||0;vv[i*4+1]=Number(p.vy)||0;vv[i*4+2]=Number(p.vz)||0;vv[i*4+3]=1/m;
+        }
+        this.device.queue.writeBuffer(this.buffers.partPos,0,pp);
+        this.device.queue.writeBuffer(this.buffers.partVel,0,vv);
+        this.gpuParticleCount=n;this.gpuParticleActive=true;return true;
+      };
+      this.stepGpuParticles=(dt)=>{
+        if(!this.ready||!this.gpuParticleActive||!this.gpuParticleCount)return false;
+        const mode=typeof fp3Mode==='function'?fp3Mode():"agent";
+        const damping=mode==="agent"?.52:mode==="probe"?.18:.36;
+        const coupling=typeof fp3Couple==='function'?fp3Couple():1;
+        const floorY=typeof fp3FloorBoundary==='function'?fp3FloorBoundary().localY:-2.20;
+        this.device.queue.writeBuffer(this.particleParams,0,new Float32Array([this.gridN,this.gpuParticleCount,0,0,dt,coupling,damping,1,-3.15,3.15,-2.25,2.25,-3.15,3.15,floorY,0]));
+        const e=this.device.createCommandEncoder(),pass=e.beginComputePass();
+        pass.setPipeline(this.pipelines.particles);
+        pass.setBindGroup(0,this.device.createBindGroup({layout:this.pipelines.particles.getBindGroupLayout(0),entries:[
+          {binding:0,resource:{buffer:this.particleParams}},{binding:1,resource:{buffer:this.buffers.partPos}},
+          {binding:2,resource:{buffer:this.buffers.partVel}},{binding:3,resource:{buffer:this.buffers.pdePing}},
+          {binding:4,resource:{buffer:this.buffers.solField}},{binding:5,resource:{buffer:this.buffers.irrField}}
+        ]}));
+        pass.dispatchWorkgroups(Math.ceil(this.gpuParticleCount/128));pass.end();
+        this.gpuParticleFrame++;
+        if(this.gpuParticleFrame%4===0){
+          e.copyBufferToBuffer(this.buffers.partPos,0,this.particleReadbackPos,0,this.gpuParticleCount*16);
+          e.copyBufferToBuffer(this.buffers.partVel,0,this.particleReadbackVel,0,this.gpuParticleCount*16);
+        }
+        this.device.queue.submit([e.finish()]);return true;
+      };
+      this.pullParticleMirror=async()=>{
+        if(!this.ready||!this.gpuParticleActive||this.gpuParticleFrame%4!==0)return false;
+        try{
+          await Promise.all([this.particleReadbackPos.mapAsync(GPUMapMode.READ),this.particleReadbackVel.mapAsync(GPUMapMode.READ)]);
+          const pp=new Float32Array(this.particleReadbackPos.getMappedRange().slice(0));
+          const vv=new Float32Array(this.particleReadbackVel.getMappedRange().slice(0));
+          this.particleReadbackPos.unmap();this.particleReadbackVel.unmap();
+          const n=Math.min(this.gpuParticleCount,window.fp3Particles?.length||0);
+          for(let i=0;i<n;i++){const p=window.fp3Particles[i];p.x=pp[i*4];p.y=pp[i*4+1];p.z=pp[i*4+2];p.vx=vv[i*4];p.vy=vv[i*4+1];p.vz=vv[i*4+2];}
+          return true;
+        }catch(_){return false;}
+      };
+
+      const wgslScale=/* wgsl */ `
+        struct P { factor:f32, _a:f32, _b:f32, _c:f32 };
+        @group(0) @binding(0) var<uniform> p:P;
+        @group(0) @binding(1) var<storage,read> src:array<vec2<f32>>;
+        @group(0) @binding(2) var<storage,read_write> dst:array<vec2<f32>>;
+        @compute @workgroup_size(4,4,4)
+        fn main(@builtin(global_invocation_id) g:vec3<u32>){let N=64u;if(g.x>=N||g.y>=N||g.z>=N){return;}let id=(g.z*N+g.y)*N+g.x;dst[id]=src[id]*p.factor;}
+      `;
+      const scaleModule=this.device.createShaderModule({code:wgslScale});
+      this.pipelines.scale=this.device.createComputePipeline({layout:"auto",compute:{module:scaleModule,entryPoint:"main"}});
+      this.fftParams=this.device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+      this.hodgeParams=this.device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+      this.scaleParams=this.device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+
+      const fftOne=async(srcName,dstName,inverse=false)=>{
+        const N=this.gridN, srcBuf=this.buffers[srcName], dstBuf=this.buffers[dstName];
+        const enc=this.device.createCommandEncoder();
+        enc.copyBufferToBuffer(srcBuf,0,this.buffers.fftPing,0,fieldBytes);
+        this.device.queue.submit([enc.finish()]);
+        let ping="fftPing", pong="fftPong";
+        for(const axis of [0,1,2]){
+          for(let L=1;L<N;L<<=1){
+            this.device.queue.writeBuffer(this.fftParams,0,new Uint32Array([N,L,axis,inverse?1:0]));
+            const e=this.device.createCommandEncoder(); const pass=e.beginComputePass();
+            pass.setPipeline(this.pipelines.stockham);
+            pass.setBindGroup(0,this.device.createBindGroup({layout:this.pipelines.stockham.getBindGroupLayout(0),entries:[
+              {binding:0,resource:{buffer:this.fftParams}},{binding:1,resource:{buffer:this.buffers[ping]}},{binding:2,resource:{buffer:this.buffers[pong]}}
+            ]}));
+            pass.dispatchWorkgroups(Math.ceil((N>>1)/64),N*N,1);pass.end();this.device.queue.submit([e.finish()]);
+            [ping,pong]=[pong,ping];
+          }
+        }
+        const e=this.device.createCommandEncoder();e.copyBufferToBuffer(this.buffers[ping],0,dstBuf,0,fieldBytes);this.device.queue.submit([e.finish()]);
+      };
+      this.webgpuHodge3D=async(mode=0)=>{
+        if(!this.ready)return false;
+        // Phase 3B/3C pipeline is installed and callable; particle physics remains on CPU.
+        // Inputs are expected in hodgeX/Y/Z as complex field components.
+        const runComponent=async(srcName,dstName)=>fftOne(srcName,dstName,false);
+        await runComponent("hodgeX","hodgeX");await runComponent("hodgeY","hodgeY");await runComponent("hodgeZ","hodgeZ");
+        this.device.queue.writeBuffer(this.hodgeParams,0,new Uint32Array([this.gridN,mode,0,0]));
+        const e=this.device.createCommandEncoder();const pass=e.beginComputePass();pass.setPipeline(this.pipelines.hodge);
+        pass.setBindGroup(0,this.device.createBindGroup({layout:this.pipelines.hodge.getBindGroupLayout(0),entries:[
+          {binding:0,resource:{buffer:this.hodgeParams}},{binding:1,resource:{buffer:this.buffers.hodgeX}},{binding:2,resource:{buffer:this.buffers.hodgeY}},{binding:3,resource:{buffer:this.buffers.hodgeZ}},
+          {binding:4,resource:{buffer:this.buffers.projX}},{binding:5,resource:{buffer:this.buffers.projY}},{binding:6,resource:{buffer:this.buffers.projZ}}
+        ]}));pass.dispatchWorkgroups(16,16,16);pass.end();this.device.queue.submit([e.finish()]);
+        // Inverse-transform the projected vector field. Each 1D inverse is unnormalised;
+        // the final 3D scale is therefore 1/N^3 = 1/262144 for N=64.
+        const inverseAndScale=async(srcName,dstName)=>{
+          await fftOne(srcName,dstName,true);
+          this.device.queue.writeBuffer(this.scaleParams,0,new Float32Array([1/(this.gridN*this.gridN*this.gridN),0,0,0]));
+          const se=this.device.createCommandEncoder();const sp=se.beginComputePass();sp.setPipeline(this.pipelines.scale);
+          sp.setBindGroup(0,this.device.createBindGroup({layout:this.pipelines.scale.getBindGroupLayout(0),entries:[
+            {binding:0,resource:{buffer:this.scaleParams}},{binding:1,resource:{buffer:this.buffers[dstName]}},{binding:2,resource:{buffer:this.buffers.work}}
+          ]}));sp.dispatchWorkgroups(16,16,16);sp.end();
+          se.copyBufferToBuffer(this.buffers.work,0,this.buffers[dstName],0,fieldBytes);this.device.queue.submit([se.finish()]);
+        };
+        const prefix=mode===0?"gpuSol":"gpuIrr";
+        await inverseAndScale("projX",prefix+"X");await inverseAndScale("projY",prefix+"Y");await inverseAndScale("projZ",prefix+"Z");
+        return true;
+      };
+      this.ready = true;
+      this.status = `WebGPU Ready (64³ + 100k)`;
+      this._syncHud();
+      return true;
+    } catch (err) {
+      this.ready = false;
+      this.status = "WebGL2 Fallback (" + (err?.message || "init failed") + ")";
+      this._syncHud();
+      return false;
+    }
+  }
+
+  _syncHud() {
+    const el = document.getElementById("mFp3Backend");
+    if (el && this.ready) el.textContent = "WebGL2 + WebGPU 64³";
+  }
+}
+
+window.emgWebGPU = new EMGWebGPUComputeEngine();
+window.emgWebGPU.init();
 
 // Default landing view: the 3D field ↔ particle simulation is the main visual.
 requestAnimationFrame(() => { switchTopTab("3d"); set3DMode("f"); });

@@ -3568,21 +3568,24 @@ function init3D(){
   window.labEnvironmentRoot.position.y = -0.45;
   scene.add(window.labEnvironmentRoot);
 
-  // These deck-only markings stay visible in the main view but are excluded from the live reflection.
+  // Floor graphics have their own transform branch. They are presentation-only:
+  // the simulation groups and the authoritative mirror plane remain independent.
+  window.labBaseDecorRoot = new THREE.Group();
+  window.labBaseDecorRoot.name = "LabBaseDecor";
+  window.labEnvironmentRoot.add(window.labBaseDecorRoot);
+
+  // Return only explicitly tagged floor decoration for the reflection pass.
+  // Avoid bounding-box heuristics: tall/translated lab geometry must not be
+  // accidentally hidden, and decorative layers must never enter the mirror.
   window.getBaseReflectionDecor = function(){
     const out=[];
     const roots=[];
-    if(window.labEnvironmentRoot) roots.push(window.labEnvironmentRoot);
+    if(window.labBaseDecorRoot) roots.push(window.labBaseDecorRoot);
     if(window.labSceneIndex > 0 && labScenes[window.labSceneIndex-1]?.group) roots.push(labScenes[window.labSceneIndex-1].group);
-    const planeY = window.bhReflectionPlane ? window.bhReflectionPlane.position.y : -1.45;
-    const cutoff = planeY + 0.16;
     roots.forEach(root=>{
       root.updateMatrixWorld(true);
       root.traverse(o=>{
-        if(!o.visible || !o.geometry) return;
-        if(o.userData && o.userData.baseReflectionDecor){ out.push(o); return; }
-        const b = new THREE.Box3().setFromObject(o);
-        if(Number.isFinite(b.max.y) && b.max.y <= cutoff) out.push(o);
+        if(o !== root && o.geometry && o.userData && o.userData.baseReflectionDecor) out.push(o);
       });
     });
     return out;
@@ -3599,10 +3602,11 @@ function init3D(){
   [1.55, 2.25, 3.05, 4.05, 5.05].forEach((r, i) => {
     const ring = new THREE.Mesh(new THREE.TorusGeometry(r, i < 2 ? 0.018 : 0.026, 6, 96), i % 2 ? labGlowMat.clone() : labWarmMat.clone());
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = -1.405 + i * 0.001;
+    // Ring centerlines sit 0.18 world units above the Field Lab matrix grid; the tube bottoms clear it.
+    ring.position.y = -1.17 + i * 0.001; // world Y ~= -1.62; 0.18 above the Field Lab matrix grid (-1.80)
     ring.material.opacity = i < 2 ? 0.95 : 0.48;
     ring.userData.baseReflectionDecor = true;
-    window.labEnvironmentRoot.add(ring);
+    window.labBaseDecorRoot.add(ring);
   });
 
   // Radial calibration lines make the deck read as an actual instrument platform.
@@ -3610,21 +3614,22 @@ function init3D(){
   const radialPts = [];
   for(let i=0;i<24;i++){
     const a=i*Math.PI*2/24, r0=1.05, r1=5.25;
-    radialPts.push(r0*Math.cos(a),-1.398,r0*Math.sin(a), r1*Math.cos(a),-1.398,r1*Math.sin(a));
+    radialPts.push(r0*Math.cos(a),-1.17,r0*Math.sin(a), r1*Math.cos(a),-1.17,r1*Math.sin(a)); // world Y = -1.62; above the matrix grid
   }
   radialGeo.setAttribute('position', new THREE.Float32BufferAttribute(radialPts,3));
   const radialLines = new THREE.LineSegments(radialGeo, new THREE.LineBasicMaterial({ color: 0x164e63, transparent: true, opacity: 0.5 }));
   radialLines.userData.baseReflectionDecor = true;
-  window.labEnvironmentRoot.add(radialLines);
+  window.labBaseDecorRoot.add(radialLines);
 
   // Segmented illuminated deck rails.
   for(let i=0;i<12;i++){
     const a=i*Math.PI*2/12 + Math.PI/12;
     const rail = new THREE.Mesh(new THREE.BoxGeometry(0.62,0.035,0.07), i%3===0 ? labWarmMat.clone() : labGlowMat.clone());
-    rail.position.set(4.72*Math.cos(a),-1.36,4.72*Math.sin(a));
+    rail.position.set(4.72*Math.cos(a),-1.17,4.72*Math.sin(a));
     rail.rotation.y = -a;
     rail.material.opacity = i%3===0 ? 0.7 : 0.55;
-    window.labEnvironmentRoot.add(rail);
+    rail.userData.baseReflectionDecor = true;
+    window.labBaseDecorRoot.add(rail);
   }
 
   // Four low-poly containment pylons with glowing status bands.
@@ -3711,7 +3716,8 @@ function init3D(){
     [1.4,2.3,3.25,4.25,5.15].forEach((r,i)=>{
       const q=new THREE.Mesh(new THREE.TorusGeometry(r,.015+(i*.003),6,96),labEm(i%2?second:accent,i<2?.55:.34));
       q.rotation.x=Math.PI/2;
-      q.position.y=-1.38;
+      // Keep all deck rings on a dedicated upper decorative plane, clear of the matrix grid below.
+      q.position.y=-1.17; // world Y = -1.62; clear above the Field Lab matrix grid at -1.80
       q.userData.baseReflectionDecor=true;
       g.add(q);
     });
@@ -3722,7 +3728,11 @@ function init3D(){
   makeLab('Field Lab',0x38bdf8,0x2dd4bf,(g,a,b)=>{
     deck(g,a,b); wallPanels(g,0x07151e,a); verticalRods(g,a,8,4.9);
     for(let i=0;i<5;i++){const r=new THREE.Mesh(new THREE.TorusGeometry(1.2+i*.62,.025,6,72),labEm(i%2?a:b,.65));r.rotation.y=Math.PI/2;r.rotation.x=.25+i*.08;r.position.y=.2+i*.12;g.add(r);}
-    const grid=new THREE.GridHelper(11,22, a,b); grid.position.y=-1.36; grid.material.transparent=true; grid.material.opacity=.22; g.add(grid);
+    const grid=new THREE.GridHelper(11,22, a,b);
+    grid.position.y=-1.35; // world Y = -1.42, shared matrix/deck reference plane
+    grid.material.transparent=true; grid.material.opacity=.22;
+    grid.userData.baseReflectionDecor=true;
+    g.add(grid);
   });
   makeLab('Quantum Lab',0xa78bfa,0x38bdf8,(g,a,b)=>{
     deck(g,a,b); wallPanels(g,0x0b0b1a,a);
@@ -3780,6 +3790,10 @@ function init3D(){
     set3DMode(prev);
     toast('Simulation: ' + (MODE3D_NOTES[prev]?.[0] || prev));
   };
+  // Shared world-space floor height. Lowering this value moves the mirror plate,
+  // matrix deck and attached lab decoration together without changing their offsets.
+  const LAB_BASE_WORLD_Y = -2.25;
+
   // Automatically seat the active laboratory base against the actual simulation box.
   // The simulation geometry is never moved; only the lab/base environment is repositioned.
   
@@ -3817,7 +3831,7 @@ window.alignLabBaseToSimulation = function(){
 
     // Keep the physical mirror plate at a consistent floor plane so cycling
     // simulations or lab rooms never buries or detaches the reflection.
-    const baseY = -1.45;
+    const baseY = LAB_BASE_WORLD_Y;
     if(window.bhReflectionPlane){
       window.bhReflectionPlane.visible = true;
       window.bhReflectionPlane.position.y = baseY;
@@ -4223,7 +4237,7 @@ window.alignLabBaseToSimulation = function(){
     })
   );
   window.bhReflectionPlane.rotation.x = -Math.PI / 2;
-  window.bhReflectionPlane.position.y = -1.45;
+  window.bhReflectionPlane.position.y = LAB_BASE_WORLD_Y;
   window.bhReflectionPlane.renderOrder = 2;
   window.bhReflectionPlane.frustumCulled = false;
   window.bhReflectionPlane.userData = { kind: "bhReflectionPlane" };
@@ -4714,7 +4728,7 @@ const FP3_PDE_N = FP3_GRID * FP3_GRID * FP3_GRID;
 let fp3Preset = "waves", fp3Particles = [], fp3FieldPts = null, fp3FieldColors = null, fp3TrailLines = null, fp3TrailColors = null, fp3GradientLines = null, fp3FieldValues = null, fp3MathGroup = null, fp3GradArrow = null, fp3ForceArrow = null, fp3VelArrow = null, fp3HodgeExactLines = null, fp3HodgeCoexactLines = null, fp3HodgeHarmonicLines = null, fp3HodgeExactArrow = null, fp3HodgeCoexactArrow = null, fp3HodgeHarmonicArrow = null, fp3HodgeVisible = false, fp3HodgePulseAt = 0;
 let fp3InstMesh = null, fp3ParticlePts = null, fp3ParticlePos = null, fp3ParticleColors = null, fp3TrackRing = null, fp3Paused = false, fp3ShockAmp = 0, fp3ShockR = 0, fp3SimTime = 0;
 let fp3HodgeDisc = null, fp3HodgeCache = null, fp3HodgeLastT = -1, fp3HodgeNextUpdate = 0, fp3SimAccum = 0, fp3Frame = 0, fp3EMGStates = [], fp3EMGTable = null;
-let fp3TopoShellA=null, fp3TopoShellB=null, fp3TopoRing=null, fp3TopoQuarks=null, fp3TopoCore=null, fp3ShaderUniforms={ uTime: { value: 0 } };
+let fp3TopoShellA=null, fp3TopoShellB=null, fp3TopoRing=null, fp3TopoQuarks=null, fp3TopoCore=null, fp3ShaderUniforms={ uTime: { value: 0 }, uFloorLocalY: { value: -2.45 } };
 let fp3SliceMesh=null, fp3SliceTex=null, fp3SliceCanvas=null, fp3SliceCtx=null, fp3SliceVisible=false;
 let fp3FollowTracked=false;
 let fp3VolBoxMesh=null, fp3VolUniforms=null, fp3VolVisible=false, fp3RaycastMarker=null;
@@ -4824,6 +4838,25 @@ function toggleFp3Slice(){
   if(fp3SliceVisible) fp3UpdateSliceHeatmap(fp3SimTime);
 }
 function fp3GridIdx(ix, iy, iz){ return (iz * FP3_GRID + iy) * FP3_GRID + ix; }
+// The solver, field-point renderer and particle collision share this floor boundary.
+// The small clearance keeps the active field volume above the mirror instead of
+// allowing hidden PDE cells to continue evolving underneath the visible deck.
+let fp3FloorCacheFrame = -1;
+let fp3FloorCache = { localY: -2.45, iy: 0 };
+function fp3FloorBoundary(){
+  if(fp3FloorCacheFrame === fp3Frame) return fp3FloorCache;
+  const N = FP3_GRID;
+  if(!window.bhReflectionPlane || !gFieldParticle) return fp3FloorCache;
+  window.bhReflectionPlane.updateMatrixWorld(true);
+  gFieldParticle.updateMatrixWorld(true);
+  const floorWorld = new THREE.Vector3(0, window.bhReflectionPlane.position.y + 0.14, 0);
+  gFieldParticle.worldToLocal(floorWorld);
+  const localY = floorWorld.y;
+  const raw = Math.ceil((localY + 2.45) * (N - 1) / 4.9);
+  fp3FloorCache = { localY, iy: Math.max(0, Math.min(N - 2, raw)) };
+  fp3FloorCacheFrame = fp3Frame;
+  return fp3FloorCache;
+}
 function fp3SamplePde(x, y, z){
   const gx = Math.max(0, Math.min(FP3_GRID - 1.0001, (x + 3.0) * (FP3_GRID - 1) / 6.0));
   const gy = Math.max(0, Math.min(FP3_GRID - 1.0001, (y + 2.45) * (FP3_GRID - 1) / 4.9));
@@ -4872,7 +4905,7 @@ function fp3DepositPde(x, y, z, amp, rad = 0){
   const N = FP3_GRID;
   if(rad <= 0.01){
     const gx = Math.max(1, Math.min(N - 2.0001, (x + 3.0) * (N - 1) / 6.0));
-    const gy = Math.max(1, Math.min(N - 2.0001, (y + 2.45) * (N - 1) / 4.9));
+    const gy = Math.max(fp3FloorBoundary().iy + 1.001, Math.min(N - 2.0001, (y + 2.45) * (N - 1) / 4.9));
     const gz = Math.max(1, Math.min(N - 2.0001, (z + 3.0) * (N - 1) / 6.0));
     const x0 = gx | 0, y0 = gy | 0, z0 = gz | 0;
     const tx = gx - x0, ty = gy - y0, tz = gz - z0;
@@ -4890,7 +4923,7 @@ function fp3DepositPde(x, y, z, amp, rad = 0){
   const r2Max = rad * rad;
   const ixMin = Math.max(1, Math.floor((x - rad + 3.0) * (N - 1) / 6.0));
   const ixMax = Math.min(N - 2, Math.ceil((x + rad + 3.0) * (N - 1) / 6.0));
-  const iyMin = Math.max(1, Math.floor((y - rad + 2.45) * (N - 1) / 4.9));
+  const iyMin = Math.max(fp3FloorBoundary().iy + 1, Math.floor((y - rad + 2.45) * (N - 1) / 4.9));
   const iyMax = Math.min(N - 2, Math.ceil((y + rad + 2.45) * (N - 1) / 4.9));
   const izMin = Math.max(1, Math.floor((z - rad + 3.0) * (N - 1) / 6.0));
   const izMax = Math.min(N - 2, Math.ceil((z + rad + 3.0) * (N - 1) / 6.0));
@@ -4949,6 +4982,7 @@ function fp3InitGpuPde(){
     precision highp float;
     uniform sampler2D uState;
     uniform float uHdt, uC2, uM2, uLam, uInvDx2, uInvDy2, uInvDz2, uBaseDamp, uSigmaMax;
+    uniform int uFloorIndex;
     out vec4 outColor;
 
     vec2 sampleGrid(int ix, int iy, int iz){
@@ -4962,7 +4996,7 @@ function fp3InitGpuPde(){
       ivec2 fc = ivec2(gl_FragCoord.xy);
       int tx = fc.x >> 4, ty = fc.y >> 4;
       int ix = fc.x & 15, iy = fc.y & 15, iz = (ty << 2) | tx;
-      if(ix == 0 || ix == 15 || iy == 0 || iy == 15 || iz == 0 || iz == 15){
+      if(ix == 0 || ix == 15 || iy == 0 || iy == 15 || iz == 0 || iz == 15 || iy <= uFloorIndex){
         outColor = vec4(0.0);
         return;
       }
@@ -5040,7 +5074,8 @@ function fp3InitGpuPde(){
       uInvDy2: gl.getUniformLocation(prog, "uInvDy2"),
       uInvDz2: gl.getUniformLocation(prog, "uInvDz2"),
       uBaseDamp: gl.getUniformLocation(prog, "uBaseDamp"),
-      uSigmaMax: gl.getUniformLocation(prog, "uSigmaMax")
+      uSigmaMax: gl.getUniformLocation(prog, "uSigmaMax"),
+      uFloorIndex: gl.getUniformLocation(prog, "uFloorIndex")
     }
   };
   return fp3GpuPde;
@@ -5072,10 +5107,11 @@ function fp3SplatSourcesGpu(gpu, srcs, sAmp){
     // Rebuild cleanly with explicit vec4(x, y, z, amp) attribute
     const svs2 = `#version 300 es
       in vec4 aSrc;
+      uniform float uFloorIndex;
       out float vAmp;
       void main(){
         float gx = clamp((aSrc.x + 3.0) * 15.0 / 6.0, 1.0, 14.0);
-        float gy = clamp((aSrc.y + 2.45) * 15.0 / 4.9, 1.0, 14.0);
+        float gy = clamp((aSrc.y + 2.45) * 15.0 / 4.9, uFloorIndex + 1.0, 14.0);
         float gz = clamp((aSrc.z + 3.0) * 15.0 / 6.0, 1.0, 14.0);
         int iz = int(clamp(floor(gz + 0.5), 1.0, 14.0));
         int tx = iz & 3, ty = iz >> 2;
@@ -5103,6 +5139,7 @@ function fp3SplatSourcesGpu(gpu, srcs, sAmp){
       if(gl.getProgramParameter(sp, gl.LINK_STATUS)){
         gpu.splatProg = sp;
         gpu.splatLoc = gl.getAttribLocation(sp, "aSrc");
+        gpu.splatFloorLoc = gl.getUniformLocation(sp, "uFloorIndex");
         gpu.splatBuf = gl.createBuffer();
       }
     }
@@ -5118,6 +5155,7 @@ function fp3SplatSourcesGpu(gpu, srcs, sAmp){
   gl.blendEquation(gl.FUNC_ADD);
   gl.blendFunc(gl.ONE, gl.ONE);
   gl.useProgram(gpu.splatProg);
+  if(gpu.splatFloorLoc) gl.uniform1f(gpu.splatFloorLoc, fp3FloorBoundary().iy);
   gl.bindBuffer(gl.ARRAY_BUFFER, gpu.splatBuf);
   gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
   gl.enableVertexAttribArray(gpu.splatLoc);
@@ -5173,6 +5211,7 @@ function fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseD
   gl.uniform1f(locs.uHdt, hdt); gl.uniform1f(locs.uC2, c2); gl.uniform1f(locs.uM2, m2); gl.uniform1f(locs.uLam, lam);
   gl.uniform1f(locs.uInvDx2, invDx2); gl.uniform1f(locs.uInvDy2, invDy2); gl.uniform1f(locs.uInvDz2, invDz2);
   gl.uniform1f(locs.uBaseDamp, baseDamp); gl.uniform1f(locs.uSigmaMax, sigmaMax);
+  gl.uniform1i(locs.uFloorIndex, fp3FloorBoundary().iy);
 
   // 4th-order Yoshida symplectic composition S2(w1*h) o S2(w0*h) o S2(w1*h) when conservative
   const YOSHIDA_W1 = 1.3512071919596578, YOSHIDA_W0 = -1.7024143839193153;
@@ -5263,12 +5302,19 @@ function fp3StepPde(dt, srcs, sourceStrength, coupling){
     for(let ys = 0; ys < stageWeights.length; ys++){
       const sdt = hdt * stageWeights[ys];
       const dPos = Math.max(0.0, sdt);
+    const floorIy = fp3FloorBoundary().iy;
+    for(let iz = 0; iz < N; iz++) for(let iy = 0; iy <= floorIy; iy++){
+      const row = (iz * N + iy) * N;
+      fp3PdeU.fill(0, row, row + N);
+      fp3PdeV.fill(0, row, row + N);
+      fp3PdeNext.fill(0, row, row + N);
+    }
     for(let iz = 1; iz < N - 1; iz++){
       const zOff = iz * N2;
       const dzWall = Math.min(iz, N - 1 - iz);
       const sz = dzWall <= pmlWidth ? Math.pow((pmlWidth + 1 - dzWall) / (pmlWidth + 1), 2) : 0;
       const z4 = iz >= 2 && iz <= N - 3;
-      for(let iy = 1; iy < N - 1; iy++){
+      for(let iy = Math.max(1, floorIy + 1); iy < N - 1; iy++){
         const yOff = zOff + iy * N;
         const dyWall = Math.min(iy, N - 1 - iy);
         const sy = dyWall <= pmlWidth ? Math.pow((pmlWidth + 1 - dyWall) / (pmlWidth + 1), 2) : 0;
@@ -5537,8 +5583,10 @@ function initFieldParticle3D(){
       attribute vec3 color;
       varying vec3 vColor;
       varying float vDepth;
+      varying float vLocalY;
       void main(){
         vColor = color;
+        vLocalY = position.y;
         vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
         vDepth = -mvPos.z;
         gl_PointSize = clamp(24.0 / max(1.0, -mvPos.z), 2.0, 9.0);
@@ -5548,7 +5596,10 @@ function initFieldParticle3D(){
     fragmentShader: `
       varying vec3 vColor;
       varying float vDepth;
+      varying float vLocalY;
+      uniform float uFloorLocalY;
       void main(){
+        if(vLocalY < uFloorLocalY) discard;
         vec2 uv = gl_PointCoord - vec2(0.5);
         float d = length(uv);
         if(d > 0.5) discard;
@@ -6082,9 +6133,7 @@ function stepFieldParticle3D(dt){
     p.z=Math.max(-3.15,Math.min(3.15,p.z+p.vz*dt));
     // Hard world-space floor: the moving particle cloud can never cross the actual mirror/base.
     if(window.bhReflectionPlane && gFieldParticle){
-      const floorWorld = new THREE.Vector3(0, window.bhReflectionPlane.position.y + 0.14, 0);
-      gFieldParticle.worldToLocal(floorWorld);
-      const floorLocalY = floorWorld.y;
+      const floorLocalY = fp3FloorBoundary().localY;
       if(p.y < floorLocalY){ p.y = floorLocalY; if(p.vy < 0) p.vy = Math.abs(p.vy) * 0.35; }
     }
   }
@@ -6193,6 +6242,8 @@ function stepFieldParticle3D(dt){
     lyTot+=massScale*(p.z*p.vx-p.x*p.vz);
     lzTot+=massScale*(p.x*p.vy-p.y*p.vx);
   }
+  const floorBoundary = fp3FloorBoundary();
+  fp3ShaderUniforms.uFloorLocalY.value = floorBoundary.localY;
   const positions=fp3FieldPts.geometry.attributes.position.array, colors=fp3FieldColors.array; let k=0;
   for(let iz=0;iz<FP3_GRID;iz++)for(let iy=0;iy<FP3_GRID;iy++)for(let ix=0;ix<FP3_GRID;ix++){
     const x=positions[k*3],y=positions[k*3+1],z=positions[k*3+2];

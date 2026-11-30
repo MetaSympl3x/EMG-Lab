@@ -3810,43 +3810,28 @@ window.alignLabBaseToSimulation = function(){
       window.gKontra, window.gHalo, window.gPEPS, window.gFieldParticle
     ].filter(Boolean);
     const activeSim = simGroups.find(g => g.visible);
-    if(!activeSim) return;
-
-    if(!activeSim.userData.simulationScale20Applied){
+    if(activeSim && !activeSim.userData.simulationScale20Applied){
       activeSim.scale.multiplyScalar(0.8);
       activeSim.userData.simulationScale20Applied = true;
     }
 
-    activeSim.updateMatrixWorld(true);
-    let simBox = new THREE.Box3().setFromObject(activeSim);
-    if(!Number.isFinite(simBox.min.y)) return;
-
-    // The field-particle volumetric enclosure is a fixed 4.9-unit-high box.
-    // Include it explicitly because its geometry can be created after the first
-    // base-alignment pass and therefore may not be present in simBox yet.
-    if(window.fp3VolBoxMesh && window.fp3VolBoxMesh.visible){
-      window.fp3VolBoxMesh.updateMatrixWorld(true);
-      const volBox = new THREE.Box3().setFromObject(window.fp3VolBoxMesh);
-      if(Number.isFinite(volBox.min.y)) simBox.min.y = Math.min(simBox.min.y, volBox.min.y);
-    }
-
-    const clearance = 0.18;
-    const baseY = simBox.min.y - clearance;
-
+    // Keep the physical mirror plate at a consistent floor plane so cycling
+    // simulations or lab rooms never buries or detaches the reflection.
+    const baseY = -1.45;
     if(window.bhReflectionPlane){
+      window.bhReflectionPlane.visible = true;
       window.bhReflectionPlane.position.y = baseY;
       window.bhReflectionPlane.updateMatrixWorld(true);
     }
 
-    const targets = [];
-    if(window.labSceneIndex === 0 && window.labEnvironmentRoot) targets.push(window.labEnvironmentRoot);
-    if(window.labSceneIndex > 0 && labScenes[window.labSceneIndex-1]?.group) targets.push(labScenes[window.labSceneIndex-1].group);
-
-    targets.forEach(root => {
-      root.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(root);
-      if(!Number.isFinite(box.min.y)) return;
-      root.position.y += baseY - box.min.y;
+    if(window.labEnvironmentRoot){
+      window.labEnvironmentRoot.position.y = baseY + 1.405;
+      window.labEnvironmentRoot.updateMatrixWorld(true);
+    }
+    labScenes.forEach(entry => {
+      if(!entry?.group) return;
+      entry.group.position.y = baseY + 1.38;
+      entry.group.updateMatrixWorld(true);
     });
   };
 
@@ -4202,7 +4187,11 @@ window.alignLabBaseToSimulation = function(){
       uniforms: window.bhReflectionUniforms,
       transparent: true,
       depthWrite: false,
-      side: THREE.FrontSide,
+      depthTest: true,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       vertexShader: `
         uniform mat4 uReflMatrix;
         varying vec4 vReflClip;
@@ -4639,7 +4628,6 @@ function set3DMode(m){
   gCorpuscle.visible = (m === "d" || m === "c"); gPhoton.visible = (m === "b"); gBH.visible = (m === "a");
   gKKT.visible = (m === "s"); gHodge.visible = (m === "h"); gKontra.visible = (m === "k");
   gHalo.visible = (m === "m"); gPEPS.visible = (m === "g"); gFieldParticle.visible = (m === "f");
-  window.alignLabBaseToSimulation?.();
 
   $("ctl3dSoliton").classList.toggle("hidden", !(m === "d" || m === "c" || m === "s"));
   $("ctl3dBH").classList.toggle("hidden", m !== "a");
@@ -4676,6 +4664,7 @@ function set3DMode(m){
     updateFieldParticle3DControls();
     fp3InitChart();
   }
+  window.alignLabBaseToSimulation?.();
   syncUrlHash();
 }
 

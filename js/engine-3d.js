@@ -73,6 +73,15 @@ function init3DCore(){
       window.bhLensingPass3D.renderToScreen=true;
       composer.addPass(window.bhLensingPass3D);
     }
+    // Global clipping planes must not apply to full-screen post passes (they blanked the frame).
+    composer.passes.forEach(p => {
+      if(p.isRenderPass || p.constructor?.name === "RenderPass") return;
+      const orig = p.render.bind(p);
+      p.render = function(...a){
+        const cp = renderer.clippingPlanes; renderer.clippingPlanes = [];
+        try { orig(...a); } finally { renderer.clippingPlanes = cp; }
+      };
+    });
     window.emgComposerHealthy = true;
   }catch(err){
     console.warn("[EMG-Lab] EffectComposer disabled; using direct WebGL render:", err);
@@ -146,6 +155,13 @@ function init3DCore(){
     if(window.bhLensingPass3D) window.bhLensingPass3D.renderToScreen=false;
     window.agxPass3D.renderToScreen=true;
     composer.addPass(window.agxPass3D);
+    {
+      const p = window.agxPass3D, orig = p.render.bind(p);
+      p.render = function(...a){
+        const cp = renderer.clippingPlanes; renderer.clippingPlanes = [];
+        try { orig(...a); } finally { renderer.clippingPlanes = cp; }
+      };
+    }
   }
 
   // Subtle deep-space ambient optical starfield for 3D depth perception
@@ -737,7 +753,9 @@ window.alignLabBaseToSimulation = function(){
   // The simulation groups now exist, so perform the initial true auto-snap.
   if(window.alignLabBaseToSimulation) window.alignLabBaseToSimulation();
 
-  // Soliton Shells & Knot (d, c) — Holographic Fresnel Shells + K3 Plasma Halos
+  // Soliton Shells & Knot (d, c) — Holographic Fresnel Shells + K3 Plasma Halos + Slice Cut
+  window.solitonSliceUniform = { value: 99.0 };
+  window.solitonTimeUniform = { value: 0.0 };
   const shellCols = [0xf43f5e, 0x38bdf8, 0xfbbf24, 0xa78bfa];
   const shellOps = [0.42, 0.28, 0.20, 0.14];
   zoneSpheres = [0.82, 1.65, 2.45, 3.25].map((r, i) => {
@@ -745,7 +763,8 @@ window.alignLabBaseToSimulation = function(){
       uniforms: {
         uColor: { value: new THREE.Color(shellCols[i]) },
         uOpacity: { value: shellOps[i] },
-        uTime: { value: 0 },
+        uTime: window.solitonTimeUniform,
+        uSliceY: window.solitonSliceUniform,
         uZone: { value: i + 1 }
       },
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
@@ -753,9 +772,12 @@ window.alignLabBaseToSimulation = function(){
         varying vec3 vNormalV;
         varying vec3 vViewDir;
         varying vec3 vLocalPos;
+        varying float vSliceYPos;
         void main(){
           vLocalPos = position;
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vSliceYPos = wp.y;
+          vec4 mvPos = viewMatrix * wp;
           vNormalV = normalize(normalMatrix * normal);
           vViewDir = normalize(-mvPos.xyz);
           gl_Position = projectionMatrix * mvPos;
@@ -764,9 +786,11 @@ window.alignLabBaseToSimulation = function(){
       fragmentShader: `
         precision highp float;
         uniform vec3 uColor;
-        uniform float uOpacity, uTime, uZone;
+        uniform float uOpacity, uTime, uSliceY, uZone;
         varying vec3 vNormalV, vViewDir, vLocalPos;
+        varying float vSliceYPos;
         void main(){
+          if(vSliceYPos > uSliceY) discard;
           float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
           float fres = pow(1.0 - ndv, 2.0);
           vec3 nPos = normalize(vLocalPos + vec3(1e-5));
@@ -774,8 +798,9 @@ window.alignLabBaseToSimulation = function(){
           float lon = smoothstep(0.035, 0.0, abs(fract(atan(nPos.z, nPos.x) * 4.0 / 3.14159265 + uTime * 0.08 * (mod(uZone, 2.0) * 2.0 - 1.0)) - 0.5));
           float grid = max(lat, lon) * 0.42;
           float pulse = 0.88 + 0.12 * sin(uTime * 1.6 + uZone * 1.3);
-          vec3 col = mix(uColor, vec3(1.0), 0.28 * fres) * (0.65 + 0.85 * fres + grid) * pulse;
-          float a = clamp(uOpacity * (0.28 + 1.15 * fres + grid * 0.65), 0.0, 0.95);
+          float cutRim = uSliceY < 3.45 ? smoothstep(0.09, 0.0, uSliceY - vSliceYPos) : 0.0;
+          vec3 col = mix(uColor, vec3(1.0), 0.28 * fres) * (0.65 + 0.85 * fres + grid) * pulse + vec3(1.0, 0.92, 0.65) * cutRim * 0.95;
+          float a = clamp(uOpacity * (0.28 + 1.15 * fres + grid * 0.65) + cutRim * 0.55, 0.0, 0.96);
           gl_FragColor = vec4(col, a);
         }
       `
@@ -796,7 +821,18 @@ window.alignLabBaseToSimulation = function(){
       qM.add(halo);
     }
     quarkGrp.add(qM);
-    const tM = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.48, 8), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.75 }));
+    const tubeMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: window.solitonTimeUniform, uColor: { value: new THREE.Color(col) }, uPhase: { value: q * 2.094395 } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: `varying vec2 vUv; varying vec3 vNormalV, vViewDir; void main(){ vUv=uv; vec4 mv=modelViewMatrix*vec4(position,1.0); vNormalV=normalize(normalMatrix*normal); vViewDir=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }`,
+      fragmentShader: `uniform float uTime, uPhase; uniform vec3 uColor; varying vec2 vUv; varying vec3 vNormalV, vViewDir; void main(){
+        float fres = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 1.6);
+        float flux = pow(0.5 + 0.5 * sin(vUv.y * 18.0 - uTime * 7.5 + uPhase), 4.0);
+        vec3 c = mix(uColor, vec3(1.0), flux * 0.55 + fres * 0.25) * (0.75 + 0.85 * flux);
+        gl_FragColor = vec4(c, clamp(0.45 + 0.48 * flux + 0.25 * fres, 0.0, 0.96));
+      }`
+    });
+    const tM = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.48, 12), tubeMat);
     quarkGrp.add(tM); return { tM, qM };
   });
 
@@ -997,8 +1033,9 @@ window.alignLabBaseToSimulation = function(){
           float r3l3 = max(0.004, r * r * r + l3);
           float r2l2 = max(0.02, r * r + uLCore * uLCore);
           vec3 acc = -1.5 * rHorizon * h2 / (r3l3 * r2l2) * pos;
+          vec3 ltDrag = uSpin * 0.42 * rHorizon / (r3l3 * max(0.35, r)) * vec3(-pos.z, 0.0, pos.x);
           float stepDt = clamp(0.058 * r, 0.032, 0.125);
-          vel = normalize(vel + acc * stepDt);
+          vel = normalize(vel + (acc + ltDrag) * stepDt);
           pos += vel * stepDt;
 
           if((prevPos.y * pos.y) <= 0.0 && abs(pos.y - prevPos.y) > 1e-5){
@@ -1017,7 +1054,8 @@ window.alignLabBaseToSimulation = function(){
 
               vec3 vTan = normalize(vec3(-hit.z, 0.0, hit.x));
               float doppler = clamp(1.0 + 0.64 * dot(vTan, -rd) / sqrt(rh * 0.62), 0.35, 2.15);
-              float temp = clamp((4.55 - rh) / 3.20, 0.0, 1.0);
+              float gGrav = sqrt(clamp(1.0 - (rHorizon * rh * rh) / (rh * rh * rh + l3), 0.12, 1.0));
+              float temp = clamp(((4.55 - rh) / 3.20) * gGrav, 0.0, 1.0);
               vec3 outerEmber = vec3(0.68, 0.12, 0.04);
               vec3 midGold = vec3(1.00, 0.64, 0.18);
               vec3 innerWhite = vec3(1.00, 0.94, 0.80);
@@ -1025,7 +1063,7 @@ window.alignLabBaseToSimulation = function(){
               hotCol = mix(hotCol, innerWhite, smoothstep(0.55, 1.0, temp));
               hotCol = mix(hotCol, vec3(0.68, 0.90, 1.0), smoothstep(1.22, 1.95, doppler) * 0.72);
 
-              float emit = dens * pow(doppler, 1.15) * (1.30 + 0.48 * uBoost);
+              float emit = dens * pow(doppler, 1.15) * pow(gGrav, 1.35) * (1.30 + 0.48 * uBoost);
               diskAccum += (1.0 - alphaAccum) * hotCol * emit * 1.32;
               alphaAccum = clamp(alphaAccum + dens * 0.88, 0.0, 0.98);
             }
@@ -1303,15 +1341,107 @@ window.alignLabBaseToSimulation = function(){
       }
     `
   });
+  const kktSurfMat = new THREE.ShaderMaterial({
+    uniforms: window.kktShaderUniforms,
+    transparent: true, side: THREE.DoubleSide, depthWrite: false,
+    vertexShader: `
+      uniform sampler2D uPhiTex;
+      uniform float uTime, uAmp, uBoost;
+      varying float vPhi;
+      varying float vDphi;
+      void main(){
+        vec3 pos = position;
+        float r = length(pos.xy);
+        float u = clamp(r / 3.2, 0.0, 1.0);
+        float phi = texture2D(uPhiTex, vec2(u, 0.5)).r;
+        float phi2 = texture2D(uPhiTex, vec2(min(1.0, u + 0.025), 0.5)).r;
+        vPhi = phi;
+        vDphi = clamp(abs(phi2 - phi) * 18.0, 0.0, 1.0);
+        pos.z = -1.7 * uAmp * (1.0 - phi) + 0.04 * uBoost * sin(r * 4.5 - uTime * 2.5) - 0.015;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      varying float vPhi;
+      varying float vDphi;
+      void main(){
+        vec3 base = mix(vec3(0.05, 0.24, 0.45), vec3(0.14, 0.72, 0.68), vPhi);
+        vec3 col = mix(base, vec3(0.98, 0.72, 0.25), vDphi * 0.62);
+        float iso = smoothstep(0.06, 0.0, abs(fract(vPhi * 8.0) - 0.5)) * 0.28;
+        gl_FragColor = vec4(col + vec3(0.65, 0.92, 1.0) * iso, clamp(0.24 + 0.34 * vDphi + iso, 0.0, 0.72));
+      }
+    `
+  });
   kktGrid = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 6.4, 64, 64), kktMat); kktGrid.rotation.x = -Math.PI / 2;
-  gKKT.add(kktGrid, new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 16), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.5 })));
+  const kktSurface = new THREE.Mesh(kktGrid.geometry, kktSurfMat); kktSurface.rotation.x = -Math.PI / 2;
+  gKKT.add(kktSurface, kktGrid, new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 16), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.5 })));
 
-  // Kontrabarie (k)
-  kCav = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.85, 3.8, 36, 12, true), new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, wireframe: true, side: THREE.DoubleSide, transparent: true, opacity: 0.5 })); kCav.rotation.z = Math.PI / 2;
+  // Kontrabarie (k) — Live 2D Axisymmetric FDTD Cavity Mode + Poynting Energy Helix
+  window.kontraFieldW = 32; window.kontraFieldH = 48;
+  window.kontraFieldBuf = new Uint8Array(32 * 48 * 4);
+  window.kontraFieldTex = new THREE.DataTexture(window.kontraFieldBuf, 32, 48, THREE.RGBAFormat, THREE.UnsignedByteType);
+  window.kontraFieldTex.minFilter = THREE.LinearFilter; window.kontraFieldTex.magFilter = THREE.LinearFilter;
+  window.kontraFieldTex.wrapS = THREE.ClampToEdgeWrapping; window.kontraFieldTex.wrapT = THREE.ClampToEdgeWrapping;
+  window.kontraFieldTex.needsUpdate = true;
+  window.kontraShaderUniforms = {
+    uTime: { value: 0 }, uActive: { value: 1.0 }, uDrive: { value: 0.6 }, uFdtdTex: { value: window.kontraFieldTex }
+  };
+  kCav = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.85, 3.8, 36, 12, true), new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, wireframe: true, side: THREE.DoubleSide, transparent: true, opacity: 0.42 })); kCav.rotation.z = Math.PI / 2;
+  const kCavResShell = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.98, 1.76, 3.72, 48, 24, true),
+    new THREE.ShaderMaterial({
+      uniforms: window.kontraShaderUniforms,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      vertexShader: `varying vec2 vUv; varying vec3 vNormalV, vViewDir; void main(){
+        vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vNormalV = normalize(normalMatrix * normal); vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+      fragmentShader: `
+        precision highp float;
+        uniform float uTime, uActive, uDrive;
+        uniform sampler2D uFdtdTex;
+        varying vec2 vUv; varying vec3 vNormalV, vViewDir;
+        void main(){
+          float fres = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 1.9);
+          vec4 fdtd = texture2D(uFdtdTex, vec2(0.55, vUv.y));
+          float ezAbs = fdtd.r, hAbs = fdtd.b, signEz = fdtd.g > 0.5 ? 1.0 : -1.0;
+          float wave = 0.5 + 0.5 * sin(vUv.x * 37.699 + vUv.y * 16.0 - uTime * (3.5 + 4.0 * uDrive));
+          vec3 col = mix(vec3(0.06, 0.62, 0.96), vec3(0.96, 0.25, 0.45), clamp(ezAbs * 1.4 + 0.25 * (signEz + 1.0), 0.0, 1.0));
+          col += vec3(0.28, 0.92, 0.72) * hAbs * 0.85 + vec3(0.65, 0.92, 1.0) * fres * 0.35;
+          float a = (0.08 + 0.28 * fres + 0.42 * ezAbs * uActive + 0.24 * wave * uActive) * (0.35 + 0.65 * uDrive);
+          gl_FragColor = vec4(col, clamp(a, 0.0, 0.78));
+        }
+      `
+    })
+  );
+  kCavResShell.rotation.z = Math.PI / 2;
   const pPts = []; for(let i = 0; i <= 200; i++){ const t = (i / 200) * Math.PI * 10, x = -1.6 + (i / 200) * 3.2, r = 1.22 - 0.16 * x; pPts.push(new THREE.Vector3(x, r * Math.cos(t), r * Math.sin(t))); }
-  pTube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pPts), 140, 0.04, 8, false), new THREE.MeshBasicMaterial({ color: 0xf43f5e }));
+  const pTubeMat = new THREE.ShaderMaterial({
+    uniforms: window.kontraShaderUniforms,
+    transparent: true,
+    vertexShader: `varying vec2 vUv; varying vec3 vNormalV, vViewDir; void main(){
+      vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vNormalV = normalize(normalMatrix * normal); vViewDir = normalize(-mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }`,
+    fragmentShader: `
+      precision highp float;
+      uniform float uTime, uActive, uDrive;
+      varying vec2 vUv; varying vec3 vNormalV, vViewDir;
+      void main(){
+        float fres = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 1.6);
+        float poynting = pow(0.5 + 0.5 * sin(vUv.x * 48.0 - uTime * (4.0 + 5.0 * uDrive)), 5.0);
+        vec3 base = mix(vec3(0.22, 0.55, 0.78), vec3(0.96, 0.25, 0.38), uActive);
+        vec3 col = mix(base, vec3(1.0, 0.90, 0.55), poynting * uActive * 0.72) + vec3(0.7, 0.92, 1.0) * fres * 0.35;
+        gl_FragColor = vec4(col, 0.88 + 0.12 * poynting);
+      }
+    `
+  });
+  pTube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pPts), 140, 0.045, 10, false), pTubeMat);
   kThrust = new THREE.Group(); [-0.6, 0, 0.6].forEach(y => kThrust.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(2.0, y, 0), 1.4, 0x4ade80, 0.32, 0.18)));
-  gKontra.add(kCav, pTube, kThrust);
+  gKontra.add(kCav, kCavResShell, pTube, kThrust);
 
   // BEC Halo (m)
   becSphere = new THREE.Mesh(new THREE.SphereGeometry(0.92, 32, 32), new THREE.MeshStandardMaterial({ color: 0x2dd4bf, emissive: 0x06b6d4, wireframe: true, transparent: true, opacity: 0.45 }));
@@ -1322,15 +1452,20 @@ window.alignLabBaseToSimulation = function(){
     const c = new THREE.Color().setHSL(0.54 - (r / 4.2) * 0.18, 0.88, 0.62); gC[i * 3] = c.r; gC[i * 3 + 1] = c.g; gC[i * 3 + 2] = c.b;
   }
   galGeo.setAttribute("position", new THREE.BufferAttribute(gP, 3)); galGeo.setAttribute("color", new THREE.BufferAttribute(gC, 3));
-  galPts = new THREE.Points(galGeo, new THREE.PointsMaterial({ size: 0.06,  transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+  galPts = new THREE.Points(galGeo, new THREE.PointsMaterial({
+    size: 0.09, map: typeof mkGlowTex === "function" ? mkGlowTex("220,245,255") : null,
+    vertexColors: true, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false
+  }));
   gHalo.add(becSphere, galPts);
-  // 2D GPU Ping-Pong FBO Gross-Pitaevskii (GPE) 128x128 Rotating BEC Vortex Lattice
+  // 2D GPU Ping-Pong FBO Gross-Pitaevskii (GPE) 128x128 Symplectic RK2 Rotating BEC Vortex Lattice
   window.gpeN = 128;
   window.gpeGpu = (function initGpeGpu(N){
     if(!renderer.capabilities.isWebGL2) return null;
     const gl = renderer.getContext();
     if(!gl.getExtension("EXT_color_buffer_float")) return null;
-    const rtOpts = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat, type: THREE.FloatType, depthBuffer: false, stencilBuffer: false };
+    const hasLin = !!gl.getExtension("OES_texture_float_linear");
+    const rtFilt = hasLin ? THREE.LinearFilter : THREE.NearestFilter;
+    const rtOpts = { minFilter: rtFilt, magFilter: rtFilt, format: THREE.RGBAFormat, type: THREE.FloatType, depthBuffer: false, stencilBuffer: false };
     const rtA = new THREE.WebGLRenderTarget(N, N, rtOpts), rtB = new THREE.WebGLRenderTarget(N, N, rtOpts);
     const initData = new Float32Array(N * N * 4);
     for(let y = 0; y < N; y++){
@@ -1340,7 +1475,7 @@ window.alignLabBaseToSimulation = function(){
         const amp = Math.exp(-0.42 * (rx*rx + ry*ry));
         const ph = Math.atan2(ry - 0.55, rx - 0.35) + Math.atan2(ry + 0.50, rx + 0.45) + Math.atan2(ry - 0.10, rx + 0.70);
         const o = (y * N + x) * 4;
-        initData[o] = amp * Math.cos(ph); initData[o+1] = amp * Math.sin(ph); initData[o+3] = 1.0;
+        initData[o] = amp * Math.cos(ph); initData[o+1] = amp * Math.sin(ph); initData[o+2] = amp * amp; initData[o+3] = 0.0;
       }
     }
     const seedTex = new THREE.DataTexture(initData, N, N, THREE.RGBAFormat, THREE.FloatType); seedTex.needsUpdate = true;
@@ -1349,41 +1484,116 @@ window.alignLabBaseToSimulation = function(){
     const prevT = renderer.getRenderTarget(); renderer.setRenderTarget(rtA); renderer.render(copyScene, orthoCam); renderer.setRenderTarget(prevT);
     seedTex.dispose();
     const stepMat = new THREE.ShaderMaterial({
-      uniforms: { uPrev: { value: rtA.texture }, uTexel: { value: new THREE.Vector2(1/N, 1/N) }, uDt: { value: 0.008 } },
+      uniforms: { uPrev: { value: rtA.texture }, uTexel: { value: new THREE.Vector2(1/N, 1/N) }, uDt: { value: 0.008 }, uOmega: { value: 0.62 } },
       vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: `
         precision highp float;
-        uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uDt;
+        uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uDt, uOmega;
         varying vec2 vUv;
+        vec2 cPsi(vec2 uv){ return texture2D(uPrev, clamp(uv, vec2(0.002), vec2(0.998))).rg; }
+        vec2 rhsGpe(vec2 uv, vec2 psi){
+          vec2 e0 = cPsi(uv + vec2(uTexel.x, 0.0));
+          vec2 w0 = cPsi(uv - vec2(uTexel.x, 0.0));
+          vec2 n0 = cPsi(uv + vec2(0.0, uTexel.y));
+          vec2 s0 = cPsi(uv - vec2(0.0, uTexel.y));
+          vec2 ne = cPsi(uv + vec2( uTexel.x,  uTexel.y));
+          vec2 nw = cPsi(uv + vec2(-uTexel.x,  uTexel.y));
+          vec2 se = cPsi(uv + vec2( uTexel.x, -uTexel.y));
+          vec2 sw = cPsi(uv + vec2(-uTexel.x, -uTexel.y));
+          vec2 lap = ((e0 + w0 + n0 + s0) * 4.0 + (ne + nw + se + sw) - 20.0 * psi) * 3.2;
+          vec2 r = (uv - 0.5) * 6.2;
+          vec2 gradX = (e0 - w0) * 10.5;
+          vec2 gradY = (n0 - s0) * 10.5;
+          vec2 lz = r.x * gradY - r.y * gradX;
+          vec2 rotTerm = vec2(-lz.y, lz.x) * uOmega;
+          float dens = dot(psi, psi);
+          float V = 0.36 * dot(r, r);
+          float mu = 1.65;
+          vec2 HminusMu = -0.5 * lap + (V + 1.85 * dens - mu) * psi + rotTerm;
+          return vec2(HminusMu.y - 0.018 * HminusMu.x, -HminusMu.x - 0.018 * HminusMu.y);
+        }
         void main(){
           vec2 psi = texture2D(uPrev, vUv).rg;
-          vec2 lap = (texture2D(uPrev, vUv+vec2(uTexel.x,0.)).rg + texture2D(uPrev, vUv-vec2(uTexel.x,0.)).rg +
-                      texture2D(uPrev, vUv+vec2(0.,uTexel.y)).rg + texture2D(uPrev, vUv-vec2(0.,uTexel.y)).rg - 4.0*psi) * 18.0;
-          vec2 r = (vUv - 0.5) * 6.2; float dens = dot(psi, psi);
-          vec2 Hpsi = -0.5 * lap + (0.36 * dot(r, r) + 1.85 * dens) * psi;
-          vec2 nextPsi = (psi + vec2(Hpsi.y, -Hpsi.x) * uDt) * smoothstep(0.50, 0.44, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
-          gl_FragColor = vec4(nextPsi, dens, 1.0);
+          vec2 k1 = rhsGpe(vUv, psi);
+          vec2 psiMid = psi + 0.5 * uDt * k1;
+          vec2 k2 = rhsGpe(vUv, psiMid);
+          float mask = smoothstep(0.50, 0.44, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
+          vec2 nextPsi = (psi + uDt * k2) * mask;
+          float n2 = dot(nextPsi, nextPsi);
+          if(n2 > 2.2) nextPsi *= inversesqrt(n2) * 1.483;
+          vec2 gx = cPsi(vUv + vec2(uTexel.x, 0.0)) - cPsi(vUv - vec2(uTexel.x, 0.0));
+          vec2 gy = cPsi(vUv + vec2(0.0, uTexel.y)) - cPsi(vUv - vec2(0.0, uTexel.y));
+          float grad2 = dot(gx, gx) + dot(gy, gy);
+          float vortCore = clamp(grad2 * 18.0 * exp(-dot(nextPsi, nextPsi) * 6.0), 0.0, 1.0);
+          gl_FragColor = vec4(nextPsi, n2, vortCore);
         }
       `
     });
     const stepScene = new THREE.Scene(); stepScene.add(new THREE.Mesh(quadGeo, stepMat));
     return { rtA, rtB, ping: true, orthoCam, stepScene, stepMat };
   })(window.gpeN);
+  const gpeFallbackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  gpeFallbackTex.needsUpdate = true;
+  const canVtGpe = (renderer?.capabilities?.maxVertexTextures || 0) > 0;
   window.gpePlaneMat = new THREE.ShaderMaterial({
-    uniforms: { uPsiTex: { value: window.gpeGpu ? window.gpeGpu.rtA.texture : null } },
+    uniforms: {
+      uPsiTex: { value: window.gpeGpu ? window.gpeGpu.rtA.texture : gpeFallbackTex },
+      uTime: { value: 0 },
+      uHasVTex: { value: canVtGpe && window.gpeGpu ? 1.0 : 0.0 }
+    },
     transparent: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `
-      precision highp float; uniform sampler2D uPsiTex; varying vec2 vUv;
+    vertexShader: `
+      uniform sampler2D uPsiTex;
+      uniform float uHasVTex;
+      varying vec2 vUv;
+      varying vec3 vNormalV, vViewDir;
+      varying float vElev;
+      ${canVtGpe ? `
+      float gpeH(vec2 u){ return clamp(texture2D(uPsiTex, clamp(u, vec2(0.004), vec2(0.996))).b, 0.0, 1.5); }` : `
+      float gpeH(vec2 u){ return 0.0; }`}
       void main(){
-        vec2 psi = texture2D(uPsiTex, vUv).rg;
-        float dens = clamp(dot(psi, psi) * 1.6, 0.0, 1.0);
+        vUv = uv;
+        vec3 pos = position;
+        float h = uHasVTex > 0.5 ? gpeH(uv) : 0.0;
+        pos.z += h * 0.55;
+        vElev = h;
+        float e = 0.012;
+        float hx = uHasVTex > 0.5 ? (gpeH(uv + vec2(e, 0.0)) - gpeH(uv - vec2(e, 0.0))) / (2.0 * e) : 0.0;
+        float hy = uHasVTex > 0.5 ? (gpeH(uv + vec2(0.0, e)) - gpeH(uv - vec2(0.0, e))) / (2.0 * e) : 0.0;
+        vec3 localN = normalize(vec3(-hx * 0.12, -hy * 0.12, 1.0));
+        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+        vNormalV = normalize(normalMatrix * localN);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      uniform sampler2D uPsiTex;
+      uniform float uTime;
+      varying vec2 vUv;
+      varying vec3 vNormalV, vViewDir;
+      varying float vElev;
+      void main(){
+        vec4 state = texture2D(uPsiTex, vUv);
+        vec2 psi = state.rg;
+        float dens = clamp(dot(psi, psi) * 1.65, 0.0, 1.0);
+        float vort = state.a;
         float phase = (atan(psi.y, psi.x) + 3.14159265) / 6.2831853;
-        gl_FragColor = vec4(vec3(0.24 + 0.72*phase, 0.84 - 0.24*abs(phase - 0.5), 0.96 - 0.48*phase) * dens, dens * 0.86);
+        vec3 phCol = 0.55 + 0.45 * cos(6.2831853 * (phase + vec3(0.0, 0.28, 0.62)));
+        float flowLine = smoothstep(0.06, 0.0, abs(fract(phase * 6.0 - uTime * 0.12) - 0.5)) * 0.35;
+        vec3 N = normalize(vNormalV), V = normalize(vViewDir);
+        vec3 L = normalize(vec3(0.45, 0.8, 0.55));
+        float spec = pow(max(0.0, dot(N, normalize(L + V))), 28.0);
+        float fres = pow(1.0 - abs(dot(N, V)), 2.2);
+        vec3 col = phCol * (dens * 1.15) + vec3(0.65, 0.95, 1.0) * (flowLine * dens + spec * 0.55 + vort * 0.95) + phCol * fres * 0.35;
+        float a = clamp(dens * 0.82 + vort * 0.55 + spec * 0.25, 0.0, 0.94);
+        if(a < 0.01) discard;
+        gl_FragColor = vec4(col, a);
       }
     `
   });
-  window.gpePlane = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), window.gpePlaneMat);
+  window.gpePlane = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6, 96, 96), window.gpePlaneMat);
   window.gpePlane.rotation.x = -Math.PI / 2;
   gHalo.add(window.gpePlane);
 
@@ -1629,18 +1839,22 @@ function rebuildKnot3D(P = 1, Q = 3){
   const pts = []; for(let i = 0; i <= 300; i++){ const t = (i / 300) * TWO_PI_JS; pts.push(new THREE.Vector3((1.42 + 0.36 * Math.cos(Q * t)) * Math.cos(P * t), 0.36 * Math.sin(Q * t), (1.42 + 0.36 * Math.cos(Q * t)) * Math.sin(P * t))); }
   const knotMat = new THREE.ShaderMaterial({
     uniforms: {
-      uTime: { value: 0 },
+      uTime: window.solitonTimeUniform || { value: 0 },
+      uSliceY: window.solitonSliceUniform || { value: 99.0 },
       uColorA: { value: new THREE.Color(0x2dd4bf) },
       uColorB: { value: new THREE.Color(0x38bdf8) }
     },
-    transparent: true,
+    transparent: true, side: THREE.DoubleSide,
     vertexShader: `
       varying vec2 vUv;
       varying vec3 vNormalV;
       varying vec3 vViewDir;
+      varying float vSliceYPos;
       void main(){
         vUv = uv;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vSliceYPos = wp.y;
+        vec4 mvPos = viewMatrix * wp;
         vNormalV = normalize(normalMatrix * normal);
         vViewDir = normalize(-mvPos.xyz);
         gl_Position = projectionMatrix * mvPos;
@@ -1648,11 +1862,13 @@ function rebuildKnot3D(P = 1, Q = 3){
     `,
     fragmentShader: `
       precision highp float;
-      uniform float uTime;
+      uniform float uTime, uSliceY;
       uniform vec3 uColorA, uColorB;
       varying vec2 vUv;
       varying vec3 vNormalV, vViewDir;
+      varying float vSliceYPos;
       void main(){
+        if(vSliceYPos > uSliceY) discard;
         vec3 N = normalize(vNormalV);
         vec3 V = normalize(vViewDir);
         float ndv = abs(dot(N, V));
@@ -1662,8 +1878,9 @@ function rebuildKnot3D(P = 1, Q = 3){
         float spec = pow(max(0.0, dot(N, normalize(L + V))), 28.0);
         float pulse = pow(0.5 + 0.5 * sin(vUv.x * 37.69911 - uTime * 3.8), 6.0);
         float band = 0.5 + 0.5 * sin(vUv.x * 12.56637 + uTime * 1.1);
+        float cutRim = uSliceY < 3.45 ? smoothstep(0.08, 0.0, uSliceY - vSliceYPos) : 0.0;
         vec3 base = mix(uColorA, uColorB, band);
-        vec3 col = base * diff + base * fres * 0.75 + vec3(1.0) * (spec * 0.65 + pulse * 0.55);
+        vec3 col = base * diff + base * fres * 0.75 + vec3(1.0) * (spec * 0.65 + pulse * 0.55) + vec3(1.0, 0.92, 0.65) * cutRim;
         gl_FragColor = vec4(col, 0.94);
       }
     `

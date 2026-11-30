@@ -417,10 +417,13 @@ function updateSlice3D(val){
   if(v >= 35){
     // Keep local clipping enabled for floor-intersecting decorative rings.
     renderer.localClippingEnabled = true;
+    clipPlane3D.constant = 3.5;
+    if(window.solitonSliceUniform) window.solitonSliceUniform.value = 99.0;
     $("vSliceY").textContent = "Off";
   } else {
     renderer.localClippingEnabled = true;
     clipPlane3D.constant = v / 10;
+    if(window.solitonSliceUniform) window.solitonSliceUniform.value = v / 10;
     $("vSliceY").textContent = "y ≤ " + (v/10).toFixed(1);
   }
 }

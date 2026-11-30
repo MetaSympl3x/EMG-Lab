@@ -141,9 +141,9 @@ let emgFrameT0 = performance.now();
 let gHallMhd, gDiracSpinor, gVlasov2D2V, gHopfion3D;
 let _newRegimePtsL, _newRegimePtsW, _newRegimePtsV, _newRegimePtsY;
 const _newRegimeState = {
-  l: { n: 600, pos: null, vel: null, mag: null },
-  w: { n: 24, ampRe: null, ampIm: null },
-  v: { nx: 24, nv: 24, f: null, fNext: null },
-  y: { n: 18, spinX: null, spinY: null, spinZ: null }
+  l: { n: 900, gn: 12, pos: null, vel: null, mag: null, gVx: null, gVy: null, gVz: null, gBx: null, gBy: null, gBz: null, t: 0 },
+  w: { n: 128, ampRe: null, ampIm: null, kRe: null, kIm: null, t: 0 },
+  v: { nx: 64, nv: 64, f: null, fNext: null, fTmp: null, eField: null, phi: null, histT: [], histE: [], histS: [], t: 0 },
+  y: { n: 18, spinX: null, spinY: null, spinZ: null, nX: null, nY: null, nZ: null, t: 0 }
 };
 

@@ -491,6 +491,27 @@ window.kontraFdtd = {
     return { ponderomotive, qFactor };
   }
 };
+function syncKontraFdtdTex(on, wGhz, elapsedVal = 0){
+  if(!window.kontraFieldTex || !window.kontraFieldBuf || !window.kontraFdtd?.Ez) return;
+  const { Nr, Nz, Ez, Hphi } = window.kontraFdtd;
+  const buf = window.kontraFieldBuf;
+  for(let iz = 0; iz < Nz; iz++){
+    for(let ir = 0; ir < Nr; ir++){
+      const idx = iz * Nr + ir, o = idx * 4;
+      const ezVal = Ez[idx] || 0, hVal = Hphi[idx] || 0;
+      buf[o]   = Math.min(255, Math.round(Math.abs(ezVal) * 420));
+      buf[o+1] = ezVal >= 0 ? 255 : 0;
+      buf[o+2] = Math.min(255, Math.round(Math.abs(hVal) * 420));
+      buf[o+3] = 255;
+    }
+  }
+  window.kontraFieldTex.needsUpdate = true;
+  if(window.kontraShaderUniforms){
+    window.kontraShaderUniforms.uTime.value = elapsedVal || 0;
+    window.kontraShaderUniforms.uActive.value = on ? 1.0 : 0.0;
+    window.kontraShaderUniforms.uDrive.value = Math.min(1.5, Math.max(0.15, wGhz / 25.0));
+  }
+}
 function updateKontra3D(){
   const { OMEGA_PL } = getMetroConstants();
   const T = +$("sKTemp").value, B = +$("sKMag").value, w = +$("sKFreq").value;
@@ -498,6 +519,7 @@ function updateKontra3D(){
   $("vKTemp").textContent = `${T.toFixed(1)} K`; $("vKMag").textContent = `${B.toFixed(1)} T`; $("vKFreq").textContent = `${w.toFixed(1)} GHz`;
   kThrust.visible = on;
   const fd = window.kontraFdtd.step(w, B, on);
+  syncKontraFdtdTex(on, w, typeof elapsed3D === "number" ? elapsed3D : 0);
   if(mode3D === "k"){
     $("m3State").textContent = w === 0 ? "Static DC NMR (ω=0)" : (on ? `FDTD Q=${fd.qFactor}` : "Sub-Threshold");
     $("m3Mass").textContent = w === 0 ? "f_conv ≡ 0" : `P=${fd.ponderomotive.toFixed(2)} | EFT=${eft.toExponential(1)}`;
@@ -588,11 +610,29 @@ function trigger3DPulse(){
   pulse3DEnergy = 1.0;
   if(mode3D === "f"){
     fp3ShockAmp = 1.85; fp3ShockR = 0.05;
+    try { fp3PdeWakeFrames = Math.max(fp3PdeWakeFrames || 0, 150); } catch(_){}
     for(const p of fp3Particles){ const r = Math.hypot(p.x,p.y,p.z)+0.25; p.vx += 0.65*p.x/r; p.vy += 0.65*p.y/r; p.vz += 0.65*p.z/r; }
   } else if(mode3D === "a" && window.bhRwSim){
     window.bhRwSim.init(Math.max(0.05, parseFloat($("paramLCore")?.value || "0.24")));
   } else if(mode3D === "h" && window.hodgeWave){
     for(let i = 0; i < window.hodgeWave.E; i++) window.hodgeWave.v[i] += Math.cos(i * 0.9) * 2.4;
+  } else if(mode3D === "l" && typeof _newRegimeState !== "undefined" && _newRegimeState.l?.gVx){
+    const sL = _newRegimeState.l;
+    for(let i = 0; i < sL.gVx.length; i++){ sL.gVx[i] += 0.45 * Math.sin(i * 0.37); sL.gVy[i] += 0.45 * Math.cos(i * 0.41); }
+  } else if(mode3D === "w" && typeof _newRegimeState !== "undefined" && _newRegimeState.w?.ampRe && typeof _initDiracPacket === "function"){
+    _initDiracPacket(_newRegimeState.w, +($("sNewP1")?.value || 0.65));
+  } else if(mode3D === "v" && typeof _newRegimeState !== "undefined" && _newRegimeState.v?.f){
+    const sV = _newRegimeState.v;
+    for(let iv = 0; iv < sV.nv; iv++) for(let ix = 0; ix < sV.nx; ix++){
+      sV.f[iv * sV.nx + ix] = Math.max(0, sV.f[iv * sV.nx + ix] * (1.0 + 0.18 * Math.cos((2 * Math.PI * ix) / sV.nx)));
+    }
+  } else if(mode3D === "y" && typeof _newRegimeState !== "undefined" && _newRegimeState.y?.spinX){
+    const sY = _newRegimeState.y;
+    for(let i = 0; i < sY.spinX.length; i++){
+      const tx = sY.spinX[i] - 0.32 * sY.spinZ[i], tz = sY.spinZ[i] + 0.32 * sY.spinX[i], ty = sY.spinY[i];
+      const inv = 1 / (Math.hypot(tx, ty, tz) || 1);
+      sY.spinX[i] = tx * inv; sY.spinY[i] = ty * inv; sY.spinZ[i] = tz * inv;
+    }
   }
   logEvent(`3D Excitation pulse injected into Regime (${mode3D}).`, "info");
   toast("⚡ 3D Field Pulse Injected!");
@@ -718,16 +758,16 @@ function tick3D(now){
   }
   orbit.update();
 
+  try {
   if(mode3D === "d" || mode3D === "c"){
+    if(window.solitonTimeUniform) window.solitonTimeUniform.value = elapsed;
     zoneSpheres.forEach((s, i) => {
       s.rotation.y += dt * 0.22 * boost * (i % 2 ? -1 : 1) * (1 + i * 0.15);
       s.rotation.x = Math.sin(elapsed * 0.35 + i) * 0.14;
       s.scale.setScalar(1 + pulse3DEnergy * 0.09 * Math.sin(elapsed * 18 + i));
-      if(s.material?.uniforms?.uTime) s.material.uniforms.uTime.value = elapsed;
     });
     if(knotMesh){
       knotMesh.rotation.y = elapsed * 0.65; knotMesh.rotation.z = Math.sin(elapsed * 0.8) * 0.12;
-      if(knotMesh.material?.uniforms?.uTime) knotMesh.material.uniforms.uTime.value = elapsed;
     }
     quarkGrp.rotation.y = -elapsed * 0.95 * boost;
     fluxCyls.forEach(({ tM, qM }) => { tM.position.copy(qM.position).multiplyScalar(0.5); tM.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), qM.position.clone().normalize()); });
@@ -834,11 +874,19 @@ function tick3D(now){
       }
     }
   }
-  else if(mode3D === "k"){ pTube.rotation.x += dt * 3.2 * boost; kCav.rotation.x -= dt * 0.25; kThrust.position.x = 0.14 * boost * Math.sin(elapsed * 5); }
+  else if(mode3D === "k"){
+    pTube.rotation.x += dt * 3.2 * boost;
+    kCav.rotation.x -= dt * 0.25;
+    const T = +($("sKTemp")?.value || 4.0), B = +($("sKMag")?.value || 18.0), w = +($("sKFreq")?.value || 1.0);
+    const on = T <= 20 && B >= 15 && w > 0;
+    if(window.kontraFdtd){ window.kontraFdtd.step(w, B, on); syncKontraFdtdTex(on, w, elapsed); }
+    kThrust.position.x = 0.14 * boost * Math.sin(elapsed * 5);
+  }
   else if(mode3D === "m"){
     galPts.rotation.y += dt * 0.32 * boost; becSphere.rotation.y -= dt * 0.45;
     if(window.gpeGpu){
       const g = window.gpeGpu, prevT = renderer.getRenderTarget();
+      if(g.stepMat?.uniforms?.uOmega) g.stepMat.uniforms.uOmega.value = 0.55 + 0.15 * boost;
       for(let s = 0; s < 4; s++){
         const src = g.ping ? g.rtA : g.rtB, dst = g.ping ? g.rtB : g.rtA;
         g.stepMat.uniforms.uPrev.value = src.texture;
@@ -847,6 +895,7 @@ function tick3D(now){
       }
       renderer.setRenderTarget(prevT);
       window.gpePlaneMat.uniforms.uPsiTex.value = (g.ping ? g.rtA : g.rtB).texture;
+      if(window.gpePlaneMat?.uniforms?.uTime) window.gpePlaneMat.uniforms.uTime.value = elapsed;
       if(window.gpePlane) window.gpePlane.rotation.z = elapsed * 0.25;
     }
   }
@@ -866,6 +915,9 @@ function tick3D(now){
   } else if(mode3D === "l" || mode3D === "w" || mode3D === "v" || mode3D === "y"){
     fp3Frame++;
     stepAndRenderNewRegimes3D(dt, elapsed, boost);
+  }
+  } catch(simErr) {
+    window.emgSimStepFault = String(simErr?.message || simErr);
   }
   try { updatePlanarReflection3D(); } catch(err) {
     window.emgReflectionFault = String(err?.message || err);

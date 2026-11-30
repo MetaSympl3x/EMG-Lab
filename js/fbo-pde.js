@@ -132,13 +132,28 @@ function fp3StepYeeGempic(dt, coupling){
   if($("mFp3DivB")) $("mFp3DivB").textContent = maxDivB.toExponential(1);
   if($("mFp3Peierls")) $("mFp3Peierls").textContent = (cosSum / Math.max(1, cnt)).toFixed(4);
 }
-function fp3SampleYeeB(x, y, z){
+function fp3SampleYeeEB(x, y, z){
   const N = FP3_GRID, N2 = N * N;
-  const ix = Math.max(1, Math.min(N - 2, Math.floor((x + 3.0) * (N - 1) / 6.0)));
-  const iy = Math.max(1, Math.min(N - 2, Math.floor((y + 2.45) * (N - 1) / 4.9)));
-  const iz = Math.max(1, Math.min(N - 2, Math.floor((z + 3.0) * (N - 1) / 6.0)));
-  const i = iz * N2 + iy * N + ix;
-  return [fp3YeeBx[i], fp3YeeBy[i], fp3YeeBz[i]];
+  const gx = Math.max(0, Math.min(N - 1.0001, (x + 3.0) * (N - 1) / 6.0));
+  const gy = Math.max(0, Math.min(N - 1.0001, (y + 2.45) * (N - 1) / 4.9));
+  const gz = Math.max(0, Math.min(N - 1.0001, (z + 3.0) * (N - 1) / 6.0));
+  const x0 = gx | 0, y0 = gy | 0, z0 = gz | 0;
+  const tx = gx - x0, ty = gy - y0, tz = gz - z0;
+  const ox = 1 - tx, oy = 1 - ty, oz = 1 - tz;
+  const i000 = z0 * N2 + y0 * N + x0;
+  const w000 = ox*oy*oz, w100 = tx*oy*oz, w010 = ox*ty*oz, w110 = tx*ty*oz;
+  const w001 = ox*oy*tz, w101 = tx*oy*tz, w011 = ox*ty*tz, w111 = tx*ty*tz;
+  const trilerp = (arr) =>
+    arr[i000]*w000 + arr[i000+1]*w100 + arr[i000+N]*w010 + arr[i000+N+1]*w110 +
+    arr[i000+N2]*w001 + arr[i000+N2+1]*w101 + arr[i000+N+N2]*w011 + arr[i000+N+N2+1]*w111;
+  return {
+    ex: trilerp(fp3YeeEx), ey: trilerp(fp3YeeEy), ez: trilerp(fp3YeeEz),
+    bx: trilerp(fp3YeeBx), by: trilerp(fp3YeeBy), bz: trilerp(fp3YeeBz)
+  };
+}
+function fp3SampleYeeB(x, y, z){
+  const eb = fp3SampleYeeEB(x, y, z);
+  return [eb.bx, eb.by, eb.bz];
 }
 let fp3Bonds=[], fp3BondLines=null, fp3BondColors=null;
 const FP3_MAX_BONDS = 6000;
@@ -502,7 +517,7 @@ function fp3InitGpuPde(){
   };
   return fp3GpuPde;
 }
-let fp3GpuDirty = true, fp3GpuCurTex = null;
+let fp3GpuDirty = true, fp3GpuCurTex = null, fp3PdeWakeFrames = 0;
 function fp3MarkGpuDirty(){ fp3GpuDirty = true; }
 
 function fp3SplatSourcesGpu(gpu, srcs, sAmp){
@@ -710,8 +725,10 @@ function fp3StepPde(dt, srcs, sourceStrength, coupling){
       fp3DepositPde(p.x, p.y, p.z, sAmp * p.q, 0);
     }
   }
-  // The volume is a WebGL2 presentation consumer. When it is visible, request the tiny 64x64 packed readback so the volume reflects the GPU-resident PDE instead of a stale CPU mirror.
-  window.fp3NeedsCpuReadback = !!gpuReady && !!fp3VolVisible && (fp3Frame % 3 === 0);
+  // Keep GPU state synced with CPU wakes/gradients when active or visualizing volumetric/slice fields.
+  if(Math.abs(sAmp) > 1e-8 || fp3ShockAmp > 1e-4) fp3PdeWakeFrames = Math.max(fp3PdeWakeFrames, 120);
+  else if(fp3PdeWakeFrames > 0) fp3PdeWakeFrames--;
+  window.fp3NeedsCpuReadback = !!gpuReady && (fp3Frame % 3 === 0) && (fp3VolVisible || fp3SliceVisible || fp3IsoVisible || fp3PdeWakeFrames > 0);
   const usedGpu = fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseDamp, sigmaMax, srcs, sAmp);
   if(usedGpu && Math.abs(sAmp) > 1e-8 && (fp3Frame % 4 === 0)){
     for(let i = 0; i < srcs.length; i++){
@@ -774,6 +791,8 @@ function fp3StepPde(dt, srcs, sourceStrength, coupling){
 }
 function fp3InjectWavepacket(x, y, z, amp = 2.2){
   fp3DepositPde(x, y, z, amp * 3.2, 1.15);
+  fp3MarkGpuDirty();
+  fp3PdeWakeFrames = 240;
   for(let i = 0; i < fp3Particles.length; i++){
     const p = fp3Particles[i], dx = p.x - x, dy = p.y - y, dz = p.z - z;
     const r = Math.hypot(dx, dy, dz) + 0.18;
@@ -794,7 +813,7 @@ function updateFp3SlicePos(val){
 }
 let fp3SliceDataBuf = null;
 function fp3UpdateSliceHeatmap(t){
-  if((!fp3SliceVisible && !fp3VolVisible) || !window.fp3SliceUniforms) return;
+  if((!fp3SliceVisible && !fp3VolVisible && !(fp3Gpu100kPts?.visible && fp3PdeWakeFrames > 0)) || !window.fp3SliceUniforms) return;
   const N = FP3_GRID, tiles = 4, W = N * tiles, H = N * tiles, N2 = N * N;
   if(!fp3SliceDataBuf){
     fp3SliceDataBuf = new Float32Array(W * H * 4);
@@ -898,6 +917,8 @@ function importFp3Snapshot(ev){
       fp3SimTime = +snap.simTime || 0;
       if(Array.isArray(snap.pdeU) && snap.pdeU.length === FP3_PDE_N) fp3PdeU.set(snap.pdeU);
       if(Array.isArray(snap.pdeV) && snap.pdeV.length === FP3_PDE_N) fp3PdeV.set(snap.pdeV);
+      fp3MarkGpuDirty();
+      fp3PdeWakeFrames = 180;
       fp3HodgeNextUpdate = 0;
       updateFieldParticle3DControls();
       stepFieldParticle3D(0.001);
@@ -1035,7 +1056,7 @@ function initFieldParticle3D(){
         vLocalY = position.y;
         vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
         vDepth = -mvPos.z;
-        gl_PointSize = clamp(26.0 / max(1.0, -mvPos.z), 2.0, 9.5);
+        gl_PointSize = clamp(34.0 / max(1.0, -mvPos.z), 3.0, 12.0);
         gl_Position = projectionMatrix * mvPos;
       }
     `,
@@ -1404,7 +1425,7 @@ function initFieldParticle3D(){
   const gg=5, gp=new Float32Array(gg*gg*gg*6); let gi=0;
   for(let iz=0;iz<gg;iz++)for(let iy=0;iy<gg;iy++)for(let ix=0;ix<gg;ix++){const x=-2.7+5.4*ix/(gg-1),y=-2.2+4.4*iy/(gg-1),z=-2.7+5.4*iz/(gg-1);gp[gi++]=x;gp[gi++]=y;gp[gi++]=z;gp[gi++]=x;gp[gi++]=y;gp[gi++]=z;}
   const ggeo=new THREE.BufferGeometry();ggeo.setAttribute("position",new THREE.BufferAttribute(gp,3));fp3GradientLines=new THREE.LineSegments(ggeo,new THREE.LineBasicMaterial({color:0x38bdf8,transparent:true,opacity:.18,depthWrite:false}));gFieldParticle.add(fp3GradientLines);
-  fp3InstMesh=new THREE.InstancedMesh(new THREE.SphereGeometry(.08,12,8),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:1,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending}),FP3_MAX_PARTICLES);
+  fp3InstMesh=new THREE.InstancedMesh(new THREE.SphereGeometry(.12,12,8),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:1,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending}),FP3_MAX_PARTICLES);
   fp3InstMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); fp3InstMesh.frustumCulled=false; fp3InstMesh.renderOrder=30; fp3InstMesh.visible=false; gFieldParticle.add(fp3InstMesh);
 
   // Upgraded instanced GLSL shaders for topological shells, phase rings, and glowing cores
@@ -1547,17 +1568,34 @@ function initFieldParticle3D(){
   }
   const g100Geo=new THREE.BufferGeometry();
   g100Geo.setAttribute("position",new THREE.BufferAttribute(fp3Gpu100kSeed,3));
+  const canVertTex=(renderer?.capabilities?.maxVertexTextures||0)>0;
   const g100Mat=new THREE.ShaderMaterial({
     uniforms:{
       uTime:{value:0}, uSize:{value:1.15}, uAlpha:{value:0.62},
-      uPreset:{value:0}, uFloorY:{value:-2.2}, uStrength:{value:1.0}
+      uPreset:{value:0}, uFloorY:{value:-2.2}, uStrength:{value:1.0},
+      uPdeTex:{value:null}, uHasPde:{value:0.0}, uCouple:{value:0.65}, uShockAmp:{value:0.0}, uShockR:{value:0.0}
     },
+    userData:{ canVertTex },
     transparent:true, depthWrite:false, depthTest:false, blending:THREE.NormalBlending,
     vertexShader:`
-      uniform float uTime, uSize, uFloorY, uStrength;
+      uniform sampler2D uPdeTex;
+      uniform float uTime, uSize, uFloorY, uStrength, uHasPde, uCouple, uShockAmp, uShockR;
       uniform int uPreset;
       varying float vHeat;
       varying float vCharge;
+      varying float vWake;
+      ${canVertTex ? `
+      vec4 samplePdeVert(vec3 pos){
+        if(uHasPde < 0.5) return vec4(0.0);
+        float gx = clamp((pos.x + 3.0) * 15.0 / 6.0, 0.0, 14.999);
+        float gy = clamp((pos.y + 2.45) * 15.0 / 4.9, 0.0, 14.999);
+        float gz = clamp((pos.z + 3.0) * 15.0 / 6.0, 0.0, 14.999);
+        float z0 = floor(gz);
+        vec2 t0 = vec2(mod(z0, 4.0), floor(z0 / 4.0));
+        vec2 uv = (t0 * 16.0 + vec2(gx, gy) + 0.5) / 64.0;
+        return texture2D(uPdeTex, uv);
+      }` : `
+      vec4 samplePdeVert(vec3 pos){ return vec4(0.0); }`}
       void main(){
         vec3 s=position;
         float seed=fract(sin(dot(s,vec3(12.9898,78.233,37.719)))*43758.5453);
@@ -1572,19 +1610,26 @@ function initFieldParticle3D(){
         p.y += 0.18*sin(phase*2.0+s.x*1.7)+0.10*cos(uTime*0.8+s.z*2.2);
         if(uPreset==2) p.y += 0.22*sin(ang*3.0-uTime*1.1)*exp(-r*r/5.0);
         if(uPreset==1) p.y += 0.18*sin(uTime*0.9+s.x*2.0);
+        vec4 pde=samplePdeVert(p);
+        float r3=length(p)+1e-4;
+        float shock=uShockAmp>1e-4 ? uShockAmp*exp(-pow(r3-uShockR,2.0)/0.28) : 0.0;
+        p += (p/r3)*(shock*0.24*uCouple) - clamp(pde.gba,vec3(-3.0),vec3(3.0))*(0.14*uCouple);
+        p.y += clamp(pde.r,-2.0,2.0)*(0.18*uCouple);
         p.y=max(p.y,uFloorY+0.035);
         vec4 mv=modelViewMatrix*vec4(p,1.0);
         gl_Position=projectionMatrix*mv;
         float perspective=58.0/max(1.0,-mv.z);
-        gl_PointSize=clamp(uSize*perspective*(0.82+0.45*seed),1.5,5.0);
+        gl_PointSize=clamp(uSize*perspective*1.6*(0.82+0.45*seed),3.0,9.0);
         vHeat=0.45+0.55*(0.5+0.5*sin(phase*2.1+uTime*0.7));
         vCharge=step(0.5,fract(seed*7.13));
+        vWake=clamp(abs(pde.r)*0.65+shock*0.85,0.0,1.0);
       }
     `,
     fragmentShader:`
       uniform float uAlpha, uStrength;
       varying float vHeat;
       varying float vCharge;
+      varying float vWake;
       void main(){
         vec2 q=gl_PointCoord-0.5;
         float d=length(q);
@@ -1595,10 +1640,12 @@ function initFieldParticle3D(){
         vec3 cyan=vec3(0.18,0.82,1.00);
         vec3 mag=vec3(1.00,0.24,0.56);
         vec3 col=mix(cyan,mag,charge);
+        col=mix(col,vec3(1.0,0.92,0.72),vWake*0.45);
         // Explicit non-black floor: the high-count presentation layer must
         // never derive its visible RGB from density, depth or field values.
         col=max(col,vec3(0.12,0.12,0.12));
-        float a=max(0.18,core*0.92*(0.82+0.18*heat));
+        col*=1.55;
+        float a=max(0.38,core*1.0*(0.85+0.15*heat));
         gl_FragColor=vec4(col,a);
       }
     `
@@ -1632,6 +1679,10 @@ function resetFieldParticle3D(){
   const fp3Charges=fp3SeededShuffle(fp3EMGStates.map(e=>Number.isFinite(e.qx)?Math.sign(e.qx):0));
   fp3HodgeNextUpdate=0;
   fp3PdeU.fill(0); fp3PdeV.fill(0); fp3PdeNext.fill(0);
+  fp3YeeEx.fill(0); fp3YeeEy.fill(0); fp3YeeEz.fill(0);
+  fp3YeeBx.fill(0); fp3YeeBy.fill(0); fp3YeeBz.fill(0);
+  fp3MarkGpuDirty();
+  fp3PdeWakeFrames=0;
   fp3Hist.labels.length=0; fp3Hist.energy.length=0; fp3Hist.speed.length=0; fp3Hist.exact.length=0; fp3Hist.coexact.length=0; fp3Hist.harmonic.length=0;
 
   if(matter === "h2o"){
@@ -1778,8 +1829,41 @@ function fp3EMGPotential(x,y,z,t,src=0){
   return s*base+shock+src;
 }
 function fp3EMGGradient(x,y,z,t){
-  const e=.035, f=fp3EMGPotential;
-  return {x:(f(x+e,y,z,t)-f(x-e,y,z,t))/(2*e),y:(f(x,y+e,z,t)-f(x,y-e,z,t))/(2*e),z:(f(x,y,z+e,t)-f(x,y,z-e,t))/(2*e)};
+  const r2=x*x+y*y+z*z, r=Math.sqrt(r2+1e-12), invR=1/r, s=fp3Strength();
+  const dProcaDr=Math.exp(-r/1.45)*(-Math.cos(2.4*r-t)/1.45-2.4*Math.sin(2.4*r-t));
+  let gx=0, gy=0, gz=0;
+  if(fp3Preset==="waves"){
+    const k1=1.45*x-1.05*y+0.85*z, k2=1.9*x+0.75*z;
+    const ds1=0.42*Math.sin(1.55*t)*Math.sin(k1);
+    const ds2=-0.22*Math.cos(0.8*t)*Math.sin(k2);
+    const dLor=-0.38*0.84/Math.pow(1+0.42*r2,2);
+    const dRad=dLor+0.20*dProcaDr*invR;
+    gx=dRad*x+ds1*1.45+ds2*1.9;
+    gy=dRad*y-ds1*1.05;
+    gz=dRad*z+ds1*0.85+ds2*0.75;
+  } else if(fp3Preset==="doublewell"){
+    const e1=-1.25*Math.exp(-((x+1.45)*(x+1.45)+y*y+z*z)/1.25), c1=(-2/1.25)*e1;
+    const e2=-1.25*Math.exp(-((x-1.45)*(x-1.45)+y*y+z*z)/1.25), c2=(-2/1.25)*e2;
+    const m0=0.20*Math.exp(-r2/5.5), angY=1.6*y-0.7*t, cY=Math.cos(angY), sY=Math.sin(angY);
+    const cm=m0*cY*(-2/5.5)+0.16*dProcaDr*invR;
+    gx=c1*(x+1.45)+c2*(x-1.45)+cm*x;
+    gy=(c1+c2+cm)*y-1.6*m0*sY;
+    gz=(c1+c2+cm)*z;
+  } else {
+    const dWell=0.90/Math.pow(1+0.50*r2,2);
+    const rho2=x*x+z*z+1e-6, ang=2.0*Math.atan2(z,x)+1.15*y-1.05*t;
+    const env=0.45*Math.exp(-r2/7.2), sA=Math.sin(ang), cA=Math.cos(ang);
+    const dRad=dWell+0.22*dProcaDr*invR;
+    gx=dRad*x+env*(cA*(-2.0*z/rho2)+sA*(-2*x/7.2));
+    gy=dRad*y+env*(cA*1.15+sA*(-2*y/7.2));
+    gz=dRad*z+env*(cA*(2.0*x/rho2)+sA*(-2*z/7.2));
+  }
+  gx*=s; gy*=s; gz*=s;
+  if(fp3ShockAmp>1e-4){
+    const dShock=(-2*(r-fp3ShockR)/0.25)*fp3ShockAmp*Math.exp(-((r-fp3ShockR)*(r-fp3ShockR))/0.25)*invR;
+    gx+=dShock*x; gy+=dShock*y; gz+=dShock*z;
+  }
+  return {x:gx,y:gy,z:gz};
 }
 function fp3IsoScalar(x,y,z,t){return fp3EMGPotential(x,y,z,t,fp3SamplePde(x,y,z)*1.4);}
 function fp3UpdateIsoSurface(t,force=false){
@@ -1884,6 +1968,12 @@ function stepFieldParticle3D(dt){
       const u=fp3Gpu100kPts.material.uniforms;
       u.uTime.value=t; u.uPreset.value=fp3Preset==="vortex"?2:(fp3Preset==="doublewell"?1:0);
       u.uFloorY.value=fp3FloorBoundary().localY; u.uStrength.value=Math.max(0.25,fp3Strength());
+      u.uCouple.value=coupling;
+      u.uShockAmp.value=fp3ShockAmp;
+      u.uShockR.value=fp3ShockR;
+      const canVt=fp3Gpu100kPts.material.userData?.canVertTex;
+      if(canVt && fp3SliceTex){ u.uPdeTex.value=fp3SliceTex; u.uHasPde.value=1.0; }
+      else { u.uHasPde.value=0.0; }
     }
     if(fp3ParticlePts) fp3ParticlePts.visible=!show100k;
   }
@@ -2056,7 +2146,9 @@ function stepFieldParticle3D(dt){
     const exactAx=-ff*(0.65*g.x+0.35*hp.exact.x), exactAy=-ff*(0.65*g.y+0.35*hp.exact.y), exactAz=-ff*(0.65*g.z+0.35*hp.exact.z);
     const coexactAx=-ff*0.45*hp.coexact.x, coexactAy=-ff*0.45*hp.coexact.y, coexactAz=-ff*0.45*hp.coexact.z;
     const harmonicAx=-ff*0.45*hp.harmonic.x, harmonicAy=-ff*0.45*hp.harmonic.y, harmonicAz=-ff*0.45*hp.harmonic.z;
-    const fieldAx=exactAx+coexactAx+harmonicAx, fieldAy=exactAy+coexactAy+harmonicAy, fieldAz=exactAz+coexactAz+harmonicAz;
+    const eb1 = fp3GempicOn ? fp3SampleYeeEB(p.x, p.y, p.z) : null;
+    const eScale = eb1 ? (ff * 0.55) : 0;
+    const fieldAx=exactAx+coexactAx+harmonicAx+(eb1?eScale*eb1.ex:0), fieldAy=exactAy+coexactAy+harmonicAy+(eb1?eScale*eb1.ey:0), fieldAz=exactAz+coexactAz+harmonicAz+(eb1?eScale*eb1.ez:0);
     const [bx1, by1, bz1] = bEffAt(p, emg, t);
     const topoAx = p.vy*bz1 - p.vz*by1, topoAy = p.vz*bx1 - p.vx*bz1, topoAz = p.vx*by1 - p.vy*bx1;
     const wallX=Math.abs(p.x)>2.75?-3.2*(p.x-Math.sign(p.x)*2.75):0, wallY=Math.abs(p.y)>2.20?-3.2*(p.y-Math.sign(p.y)*2.20):0, wallZ=Math.abs(p.z)>2.75?-3.2*(p.z-Math.sign(p.z)*2.75):0;

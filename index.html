@@ -1131,10 +1131,12 @@ button.active-toggle{
         <option value="f">10 · Field ↔ Particle Interaction Field (f)</option>
       </select>
     </div>
-    <div class="glass-pill" id="labScenePill" title="Change the rendered laboratory environment">
-      <span id="labSceneName" style="font-size:8.5px;color:var(--teal);min-width:150px;text-align:center;letter-spacing:.08em;text-transform:uppercase">Charged Soliton Lab</span>
-      <button class="pb-btn" id="btnPrevLab" type="button" title="Previous simulation and laboratory">&#9664; PREV SIM</button>
-      <button class="pb-btn" id="btnNextLab" type="button" title="Next simulation and laboratory">NEXT SIM &#9654;</button>
+    <div class="glass-pill" id="labScenePill" title="Cycle 3D simulations or click Lab name / Room buttons to cycle the 6 laboratory environments">
+      <button class="pb-btn" id="btnPrevLab" type="button" title="Previous 3D simulation">&#9664; SIM</button>
+      <button class="pb-btn" id="btnPrevRoom" type="button" title="Previous laboratory room">&#9664;</button>
+      <span id="labSceneName" style="font-size:8.5px;color:var(--teal);min-width:142px;text-align:center;letter-spacing:.08em;text-transform:uppercase;cursor:pointer" title="Click to cycle laboratory room">Field ↔ Particle Lab</span>
+      <button class="pb-btn" id="btnNextRoom" type="button" title="Next laboratory room">&#9654;</button>
+      <button class="pb-btn" id="btnNextLab" type="button" title="Next 3D simulation">SIM &#9654;</button>
     </div>
     <div class="glass-pill tb-scrubber" title="Scrub KKT ladder &amp; PEPS evolution frames (Space = play/pause, ←/→ = step)">
       <button class="pb-btn" id="btnPlay" type="button">Play</button>
@@ -3745,8 +3747,8 @@ function init3D(){
   labScenes.forEach(x=>x.group.visible=false);
   window.labSceneIndex=0;
 
-  // The NEXT SIM control changes the actual scientific simulation, not just the room.
-  // Each regime gets a laboratory environment that matches the experiment.
+  // Map each 3D physics regime to its default matching laboratory room, while allowing
+  // manual cycling through all 6 laboratory environments independently.
   const SIM_LAB_MAP = {
     d: {lab:0, name:'Charged Soliton Lab'},
     c: {lab:0, name:'Hadronic Shell Lab'},
@@ -3761,24 +3763,22 @@ function init3D(){
   };
   const SIM_ORDER = ['d','c','b','a','s','h','k','m','g','f'];
   window.syncSimulationLab = function(mode){
-    const cfg=SIM_LAB_MAP[mode] || SIM_LAB_MAP.f;
-    window.setLabScene(cfg.lab);
-    const label=document.getElementById('labSceneName');
-    if(label) label.textContent=cfg.name;
+    const cfg = SIM_LAB_MAP[mode] || SIM_LAB_MAP.f;
+    window.setLabScene(cfg.lab, cfg.name);
   };
   window.nextSimulation = function(){
-    const i=Math.max(0,SIM_ORDER.indexOf(mode3D));
-    const next=SIM_ORDER[(i+1)%SIM_ORDER.length];
+    if(!inited3D) init3D();
+    const i = Math.max(0, SIM_ORDER.indexOf(mode3D));
+    const next = SIM_ORDER[(i + 1) % SIM_ORDER.length];
     set3DMode(next);
-    window.syncSimulationLab(next);
-    toast('Simulation: '+(MODE3D_NOTES[next]?.[0] || next));
+    toast('Simulation: ' + (MODE3D_NOTES[next]?.[0] || next));
   };
   window.previousSimulation = function(){
-    const i=Math.max(0,SIM_ORDER.indexOf(mode3D));
-    const prev=SIM_ORDER[(i-1+SIM_ORDER.length)%SIM_ORDER.length];
+    if(!inited3D) init3D();
+    const i = Math.max(0, SIM_ORDER.indexOf(mode3D));
+    const prev = SIM_ORDER[(i - 1 + SIM_ORDER.length) % SIM_ORDER.length];
     set3DMode(prev);
-    window.syncSimulationLab(prev);
-    toast('Simulation: '+(MODE3D_NOTES[prev]?.[0] || prev));
+    toast('Simulation: ' + (MODE3D_NOTES[prev]?.[0] || prev));
   };
   // Automatically seat the active laboratory base against the actual simulation box.
   // The simulation geometry is never moved; only the lab/base environment is repositioned.
@@ -3850,16 +3850,17 @@ window.alignLabBaseToSimulation = function(){
     });
   };
 
-  window.setLabScene = function(idx){
+  window.setLabScene = function(idx, customLabel){
     if(!labScenes.length) return;
     const totalLabs = labScenes.length + 1;
     window.labSceneIndex = ((idx % totalLabs) + totalLabs) % totalLabs;
-    const activeName = window.labSceneIndex === 0 ? 'Particle Containment Lab' : labScenes[window.labSceneIndex - 1].name;
-    if(window.labEnvironmentRoot) window.labEnvironmentRoot.visible = window.labSceneIndex===0;
-    labScenes.forEach((x,i)=>x.group.visible=i===window.labSceneIndex-1);
+    const activeName = customLabel || (window.labSceneIndex === 0 ? 'Particle Containment Lab' : labScenes[window.labSceneIndex - 1].name);
+    if(window.labEnvironmentRoot) window.labEnvironmentRoot.visible = window.labSceneIndex === 0;
+    labScenes.forEach((x, i) => { x.group.visible = (i === window.labSceneIndex - 1); });
     // Re-seat the environment whenever the laboratory/simulation changes.
     window.alignLabBaseToSimulation();
-    const label=document.getElementById('labSceneName'); if(label) label.textContent=activeName;
+    const label = document.getElementById('labSceneName');
+    if(label) label.textContent = activeName;
     if(window.studioKey3D){
       const profiles=[
         [1.7,.95,1.1,0xffffff,0x4cc9ff,1.15],
@@ -3869,15 +3870,29 @@ window.alignLabBaseToSimulation = function(){
         [1.25,1.15,.9,0xd8fbff,0x67e8f9,1.25],
         [1.3,1.0,1.1,0xd8ffd9,0xa78bfa,1.05]
       ];
-      const pr=profiles[window.labSceneIndex];
-      window.studioKey3D.intensity=pr[0]; window.studioFill3D.intensity=pr[1]; window.studioRim3D.intensity=pr[2];
+      const pr = profiles[window.labSceneIndex] || profiles[0];
+      window.studioKey3D.intensity = pr[0]; window.studioFill3D.intensity = pr[1]; window.studioRim3D.intensity = pr[2];
       window.studioKey3D.color.setHex(pr[3]); window.studioFill3D.color.setHex(pr[4]); window.studioRim3D.color.setHex(pr[3]);
-      window.studioTop3D.intensity=pr[5];
+      window.studioTop3D.intensity = pr[5];
     }
   };
-  window.nextLabScene = function(){ window.setLabScene(window.labSceneIndex+1); };
+  window.prevLabScene = function(){
+    if(!inited3D) init3D();
+    window.setLabScene((window.labSceneIndex || 0) - 1);
+    const name = document.getElementById('labSceneName')?.textContent || 'Lab';
+    toast('Lab Scene: ' + name);
+  };
+  window.nextLabScene = function(){
+    if(!inited3D) init3D();
+    window.setLabScene((window.labSceneIndex || 0) + 1);
+    const name = document.getElementById('labSceneName')?.textContent || 'Lab';
+    toast('Lab Scene: ' + name);
+  };
   document.getElementById('btnPrevLab')?.addEventListener('click', window.previousSimulation);
   document.getElementById('btnNextLab')?.addEventListener('click', window.nextSimulation);
+  document.getElementById('btnPrevRoom')?.addEventListener('click', window.prevLabScene);
+  document.getElementById('btnNextRoom')?.addEventListener('click', window.nextLabScene);
+  document.getElementById('labSceneName')?.addEventListener('click', window.nextLabScene);
   window.setLabScene(0);
 
   initFieldParticle3D();
@@ -7000,6 +7015,7 @@ function switchTopTab(view){
   $("stage").style.display = view === "viz" ? "" : "none";
   $("stage3dWrap").classList.toggle("open", is3D);
   $("mode3dPill").classList.toggle("show", is3D);
+  if($("labScenePill")) $("labScenePill").style.display = is3D ? "flex" : "none";
   $("dock3dWrap").classList.toggle("show", is3D);
   $("hud3dSection").classList.toggle("hidden", !is3D);
   $("guideView")?.classList.toggle("open", isGuide);
@@ -7036,6 +7052,8 @@ window.addEventListener("keydown", e => {
   if(e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
   const km = { "1":"d","2":"c","3":"b","4":"a","5":"s","6":"h","7":"k","8":"m","9":"g","0":"f" };
   if(km[e.key]){ switchTopTab("3d"); set3DMode(km[e.key]); return; }
+  if(activeView === "3d" && e.key === "["){ e.preventDefault(); window.prevLabScene?.(); return; }
+  if(activeView === "3d" && e.key === "]"){ e.preventDefault(); window.nextLabScene?.(); return; }
   if(activeView === "3d" && mode3D === "f"){
     const k = e.key.toLowerCase();
     if(k === "p"){ e.preventDefault(); toggleFp3Pause(); }

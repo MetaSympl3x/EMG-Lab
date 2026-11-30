@@ -2415,28 +2415,7 @@ function toggleWebmCapture(){
 
 $("btnExportPng").onclick = () => {
   if(activeView === "3d" && inited3D && composer){
-    if(window.bhReflectionTarget && window.bhReflectionCamera && window.bhReflectionPlane && !window.bhReflectionSceneBusy){
-      window.bhReflectionSceneBusy = true;
-      const rc = window.bhReflectionCamera;
-      const py = window.bhReflectionPlane.position.y;
-      const srcTarget = orbit ? orbit.target : new THREE.Vector3(0,0,0);
-      rc.position.set(camera.position.x, 2.0 * py - camera.position.y, camera.position.z);
-      const rt = new THREE.Vector3(srcTarget.x, 2.0 * py - srcTarget.y, srcTarget.z);
-      rc.up.set(camera.up.x, -camera.up.y, camera.up.z);
-      rc.lookAt(rt);
-      rc.near = camera.near; rc.far = camera.far;
-      rc.fov = camera.fov; rc.aspect = 1.0; rc.updateProjectionMatrix();
-      const wasVisible = window.bhReflectionPlane.visible;
-      window.bhReflectionPlane.visible = false;
-      const wasBg = scene.background;
-      renderer.setRenderTarget(window.bhReflectionTarget);
-      renderer.clear();
-      renderer.render(scene, rc);
-      renderer.setRenderTarget(null);
-      scene.background = wasBg;
-      window.bhReflectionPlane.visible = wasVisible;
-      window.bhReflectionSceneBusy = false;
-    }
+    updatePlanarReflection3D();
 
     composer.render();
     renderer.domElement.toBlob(blob => {
@@ -3719,7 +3698,7 @@ function init3D(){
     const g = new THREE.Group(); g.name = name; build(g, accent, accent2); g.position.y = -0.45; scene.add(g); labScenes.push({name, group:g}); return g;
   }
   function wallPanels(g, color, glow){
-    const wm=labMat(color,.88,.27), em=labEm(glow,.55);
+    const wm=labMat(color,.88,.27), em=labEm(glow,.38);
     for(let i=-4;i<=4;i++){
       const p=new THREE.Mesh(new THREE.BoxGeometry(1.35,4.8,.22),wm); p.position.set(i*1.55,.75,-6.9); g.add(p);
       const s=new THREE.Mesh(new THREE.BoxGeometry(.025,4.2,.025),em); s.position.set(i*1.55+.64,.75,-6.76); g.add(s);
@@ -3727,7 +3706,13 @@ function init3D(){
   }
   function deck(g, accent, second, radius=5.8){
     // No large deck surface: the shared reflection plate is the only floor/base.
-    [1.4,2.3,3.25,4.25,5.15].forEach((r,i)=>{const q=new THREE.Mesh(new THREE.TorusGeometry(r,.018+(i*.004),6,96),labEm(i%2?second:accent,.72));q.rotation.x=Math.PI/2;q.position.y=-1.38;g.add(q);});
+    [1.4,2.3,3.25,4.25,5.15].forEach((r,i)=>{
+      const q=new THREE.Mesh(new THREE.TorusGeometry(r,.015+(i*.003),6,96),labEm(i%2?second:accent,i<2?.55:.34));
+      q.rotation.x=Math.PI/2;
+      q.position.y=-1.38;
+      q.userData.baseReflectionDecor=true;
+      g.add(q);
+    });
   }
   function verticalRods(g, accent, n=6, rad=4.7){
     for(let i=0;i<n;i++){const a=i*Math.PI*2/n; const rod=new THREE.Mesh(new THREE.CylinderGeometry(.055,.055,4.2,8),labMat(0x101c28,.85,.2));rod.position.set(rad*Math.cos(a),.55,rad*Math.sin(a));g.add(rod); const cap=new THREE.Mesh(new THREE.SphereGeometry(.11,8,8),labEm(accent,.9));cap.position.set(rod.position.x,2.7,rod.position.z);g.add(cap);}
@@ -3867,13 +3852,14 @@ window.alignLabBaseToSimulation = function(){
 
   window.setLabScene = function(idx){
     if(!labScenes.length) return;
-    window.labSceneIndex=(idx+labScenes.length)%labScenes.length;
-    const active=labScenes[window.labSceneIndex];
+    const totalLabs = labScenes.length + 1;
+    window.labSceneIndex = ((idx % totalLabs) + totalLabs) % totalLabs;
+    const activeName = window.labSceneIndex === 0 ? 'Particle Containment Lab' : labScenes[window.labSceneIndex - 1].name;
     if(window.labEnvironmentRoot) window.labEnvironmentRoot.visible = window.labSceneIndex===0;
     labScenes.forEach((x,i)=>x.group.visible=i===window.labSceneIndex-1);
     // Re-seat the environment whenever the laboratory/simulation changes.
     window.alignLabBaseToSimulation();
-    const label=document.getElementById('labSceneName'); if(label) label.textContent=active.name;
+    const label=document.getElementById('labSceneName'); if(label) label.textContent=activeName;
     if(window.studioKey3D){
       const profiles=[
         [1.7,.95,1.1,0xffffff,0x4cc9ff,1.15],
@@ -4178,33 +4164,67 @@ window.alignLabBaseToSimulation = function(){
   window.bhDiskMesh.renderOrder = 14; window.bhDiskMesh.frustumCulled = false;
   gBH.add(window.bhDiskMesh);
 
-  // Actual circular studio mirror. It renders a reflected view of the scene into a
-  // texture each frame, rather than using a decorative fake reflection.
-  // The reflection surface is intentionally circular to match the lab's main plate.
+  // Exact projective planar mirror: samples the reflected camera's clip space
+  // so there is zero UV stretching or lensing distortion across the circular plate.
+  window.bhReflectionTarget = new THREE.WebGLRenderTarget(1024, 1024, {
+    minFilter: THREE.LinearFilter, maxFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false
+  });
+  window.bhReflectionCamera = new THREE.PerspectiveCamera(42, 1.0, 0.1, 120);
+  window.bhReflectionSceneBusy = false;
+
+  window.bhReflectionUniforms = {
+    tDiffuse: { value: window.bhReflectionTarget.texture },
+    uReflMatrix: { value: new THREE.Matrix4() },
+    uTint: { value: new THREE.Color(0xcbd5e1) },
+    uOpacity: { value: 0.46 },
+    uRadius: { value: 5.6 }
+  };
+
   window.bhReflectionPlane = new THREE.Mesh(
     new THREE.CircleGeometry(5.6, 128),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, side: THREE.DoubleSide, toneMapped: false })
+    new THREE.ShaderMaterial({
+      uniforms: window.bhReflectionUniforms,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      vertexShader: `
+        uniform mat4 uReflMatrix;
+        varying vec4 vReflClip;
+        varying vec2 vLocalPos;
+        void main(){
+          vLocalPos = position.xy;
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vReflClip = uReflMatrix * worldPos;
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D tDiffuse;
+        uniform vec3 uTint;
+        uniform float uOpacity;
+        uniform float uRadius;
+        varying vec4 vReflClip;
+        varying vec2 vLocalPos;
+        void main(){
+          vec2 uv = (vReflClip.xy / max(0.0001, vReflClip.w)) * 0.5 + 0.5;
+          if(uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
+          float r = length(vLocalPos) / uRadius;
+          float edgeFade = 1.0 - smoothstep(0.68, 1.0, r);
+          vec4 refl = texture2D(tDiffuse, uv);
+          gl_FragColor = vec4(refl.rgb * uTint, uOpacity * edgeFade);
+        }
+      `
+    })
   );
   window.bhReflectionPlane.rotation.x = -Math.PI / 2;
   window.bhReflectionPlane.position.y = -1.45;
   window.bhReflectionPlane.renderOrder = 2;
   window.bhReflectionPlane.frustumCulled = false;
   window.bhReflectionPlane.userData = { kind: "bhReflectionPlane" };
-  // Re-align now that the actual circular base/reflection plate exists.
-  // This applies the requested 40% additional drop to the real visible base.
   if(window.alignLabBaseToSimulation) window.alignLabBaseToSimulation();
-  // Keep the physical mirror in the shared scene so every simulation can be reflected.
-  // The reflection pass renders the active simulation (including field particles) from the mirrored camera.
   scene.add(window.bhReflectionPlane);
-
-  window.bhReflectionTarget = new THREE.WebGLRenderTarget(1400, 1400, {
-    minFilter: THREE.LinearFilter, maxFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false
-  });
-  window.bhReflectionCamera = new THREE.PerspectiveCamera(42, 1.0, 0.1, 120);
-  window.bhReflectionSceneBusy = false;
-  window.bhReflectionPlane.material.map = window.bhReflectionTarget.texture;
-  window.bhReflectionPlane.material.needsUpdate = true;
   // 3D RK4 Null Geodesics in Hayward Regular Metric f(r) = 1 - 2Mr^2 / (r^3 + 2 l^2 M)
   (function addHaywardNullGeodesics(){
     const geoGrp = new THREE.Group();
@@ -6744,6 +6764,56 @@ function resize3D(){
   composer.setSize(w, h);
 }
 
+function updatePlanarReflection3D(){
+  if(!window.bhReflectionTarget || !window.bhReflectionCamera || !window.bhReflectionPlane || window.bhReflectionSceneBusy) return;
+  window.bhReflectionSceneBusy = true;
+  const rc = window.bhReflectionCamera;
+  const py = window.bhReflectionPlane.position.y;
+  const srcTarget = orbit ? orbit.target : new THREE.Vector3(0, 0, 0);
+
+  // True planar mirror across y = py: y' = 2*py - y
+  rc.position.set(camera.position.x, 2.0 * py - camera.position.y, camera.position.z);
+  const rt = new THREE.Vector3(srcTarget.x, 2.0 * py - srcTarget.y, srcTarget.z);
+  rc.up.set(0, 1, 0);
+  rc.fov = camera.fov;
+  rc.aspect = camera.aspect || 1.0;
+  rc.near = camera.near;
+  rc.far = camera.far;
+  rc.updateProjectionMatrix();
+  rc.lookAt(rt);
+  rc.updateMatrixWorld(true);
+
+  if(window.bhReflectionUniforms){
+    window.bhReflectionUniforms.uReflMatrix.value.multiplyMatrices(
+      rc.projectionMatrix,
+      rc.matrixWorldInverse
+    );
+    window.bhReflectionUniforms.uTint.value.setHex(isLightTheme() ? 0x94a3b8 : 0xcbd5e1);
+    window.bhReflectionUniforms.uOpacity.value = isLightTheme() ? 0.30 : 0.46;
+  }
+
+  const wasVisible = window.bhReflectionPlane.visible;
+  const oldFloor = window.studioFloor ? window.studioFloor.visible : true;
+  const baseReflectionDecor = window.getBaseReflectionDecor ? window.getBaseReflectionDecor() : [];
+  const baseDecorVisibility = baseReflectionDecor.map(o => o.visible);
+  baseReflectionDecor.forEach(o => { o.visible = false; });
+  window.bhReflectionPlane.visible = false;
+  if(window.studioFloor) window.studioFloor.visible = false;
+
+  const prevTarget = renderer.getRenderTarget();
+  renderer.setRenderTarget(window.bhReflectionTarget);
+  renderer.setClearColor(isLightTheme() ? 0xe2e8f0 : 0x03060d, 1);
+  renderer.clear();
+  renderer.render(scene, rc);
+  renderer.setRenderTarget(prevTarget);
+  renderer.setClearColor(isLightTheme() ? 0xf1f5f9 : 0x03060d, 1);
+
+  if(window.studioFloor) window.studioFloor.visible = oldFloor;
+  window.bhReflectionPlane.visible = wasVisible;
+  baseReflectionDecor.forEach((o, i) => { o.visible = baseDecorVisibility[i]; });
+  window.bhReflectionSceneBusy = false;
+}
+
 function tick3D(now){
   requestAnimationFrame(tick3D);
   if(activeView !== "3d" || !inited3D) return;
@@ -6905,37 +6975,7 @@ function tick3D(now){
       stepFieldParticle3D(simDt);
     }
   }
-  // Update the horizontal studio mirror every frame. The reflection pass is kept
-  // outside the composer so bloom/post-FX cannot recursively feed the mirror or make
-  // the main black background shimmer.
-  if(window.bhReflectionTarget && window.bhReflectionCamera && window.bhReflectionPlane && !window.bhReflectionSceneBusy){
-    window.bhReflectionSceneBusy = true;
-    const rc = window.bhReflectionCamera;
-    const py = window.bhReflectionPlane.position.y;
-    const srcTarget = orbit ? orbit.target : new THREE.Vector3(0,0,0);
-    rc.position.set(camera.position.x, 2.0 * py - camera.position.y, camera.position.z);
-    const rt = new THREE.Vector3(srcTarget.x, 2.0 * py - srcTarget.y, srcTarget.z);
-    rc.up.set(camera.up.x, -camera.up.y, camera.up.z);
-    rc.lookAt(rt);
-    rc.near = camera.near; rc.far = camera.far; rc.fov = camera.fov; rc.aspect = 14.0 / 10.0; rc.updateProjectionMatrix();
-    const wasVisible = window.bhReflectionPlane.visible;
-    const oldFloor = window.studioFloor ? window.studioFloor.visible : true;
-    const baseReflectionDecor = window.getBaseReflectionDecor ? window.getBaseReflectionDecor() : [];
-    const baseDecorVisibility = baseReflectionDecor.map(o => o.visible);
-    baseReflectionDecor.forEach(o => { o.visible = false; });
-    window.bhReflectionPlane.visible = false;
-    if(window.studioFloor) window.studioFloor.visible = false;
-    renderer.setRenderTarget(window.bhReflectionTarget);
-    renderer.setClearColor(0x03060d, 1);
-    renderer.clear();
-    renderer.render(scene, rc);
-    renderer.setRenderTarget(null);
-    renderer.setClearColor(isLightTheme() ? 0xf1f5f9 : 0x03060d, 1);
-    if(window.studioFloor) window.studioFloor.visible = oldFloor;
-    window.bhReflectionPlane.visible = wasVisible;
-    baseReflectionDecor.forEach((o,i) => { o.visible = baseDecorVisibility[i]; });
-    window.bhReflectionSceneBusy = false;
-  }
+  updatePlanarReflection3D();
   composer.render();
 }
 

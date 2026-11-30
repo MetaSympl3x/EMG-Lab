@@ -6106,7 +6106,16 @@ function fp3EMGPotential(x,y,z,t,src=0){
   const r2=x*x+y*y+z*z, r=Math.sqrt(r2)+1e-6, s=fp3Strength();
   const proca=Math.exp(-r/1.45)*Math.cos(2.4*r-t);
   let base=0;
-  if(fp3Preset==="waves") base=0.38/(1+0.42*r2)+0.42*Math.sin(1.45*x-1.05*y+0.85*z-t*1.55)+0.22*Math.cos(1.9*x+0.75*z+t*0.8)+0.20*proca;
+  if(fp3Preset==="waves"){
+    // Use counter-propagating wave pairs (standing waves) rather than single
+    // travelling plane waves. This keeps the field-strength control from
+    // imposing one preferred transport direction across the whole volume.
+    const k1=1.45*x-1.05*y+0.85*z;
+    const k2=1.9*x+0.75*z;
+    const standing1=-Math.sin(1.55*t)*Math.cos(k1);
+    const standing2=Math.cos(0.8*t)*Math.cos(k2);
+    base=0.38/(1+0.42*r2)+0.42*standing1+0.22*standing2+0.20*proca;
+  }
   else if(fp3Preset==="doublewell") base=-1.25*Math.exp(-((x+1.45)**2+y*y+z*z)/1.25)-1.25*Math.exp(-((x-1.45)**2+y*y+z*z)/1.25)+0.20*Math.cos(1.6*y-t*0.7)*Math.exp(-r2/5.5)+0.16*proca;
   else base=-0.90/(1+0.50*r2)+0.45*Math.sin(2.0*Math.atan2(z,x)+1.15*y-t*1.05)*Math.exp(-r2/7.2)+0.22*proca;
   const shock=fp3ShockAmp>1e-4?fp3ShockAmp*Math.exp(-((r-fp3ShockR)**2)/0.25):0;
@@ -6237,8 +6246,11 @@ function stepFieldParticle3D(dt){
       y:(Number.isFinite(g0.y)?g0.y:0)+gpde.y,
       z:(Number.isFinite(g0.z)?g0.z:0)+gpde.z
     };
+    // Match the neutral-particle fallback used by the centre-of-mass force
+    // calculation above. Previously qx===0 was treated as 0.35 in the mean
+    // but as 0 in the actual force, leaving a residual net acceleration.
     const charge=emg.qx, massScale=p.mass;
-    const ff=coupling*(charge===0?0.35:charge)/massScale;
+    const ff=coupling*charge/massScale;
     const hp0=fp3HodgeAtParticle(p,t);
     const hp={
       exact:{x:Number.isFinite(hp0.exact.x)?hp0.exact.x:0,y:Number.isFinite(hp0.exact.y)?hp0.exact.y:0,z:Number.isFinite(hp0.exact.z)?hp0.exact.z:0},

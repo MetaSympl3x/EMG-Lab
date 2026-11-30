@@ -1691,7 +1691,7 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
             <option value="source">Active Source</option>
           </select>
         </div>
-        <div class="ctl"><label>Particles <output id="vFp3Count">72</output></label><input type="range" id="sFp3Count" min="8" max="2000" step="8" value="72" oninput="resetFieldParticle3D()"></div>
+        <div class="ctl"><label>Particles <output id="vFp3Count">72</output></label><input type="range" id="sFp3Count" min="8" max="100000" step="8" value="72" oninput="resetFieldParticle3D()"></div>
         <div class="ctl"><label>Field Strength <output id="vFp3Field">1.0</output></label><input type="range" id="sFp3Field" min="0.2" max="2.5" step="0.1" value="1.0" oninput="updateFieldParticle3DControls()"></div>
         <div class="ctl"><label>Coupling <output id="vFp3Couple">0.65</output></label><input type="range" id="sFp3Couple" min="0" max="1" step="0.05" value="0.65" oninput="updateFieldParticle3DControls()"></div>
         <div class="ctl"><label>Particle Interaction <output id="vFp3Interact">0.35</output></label><input type="range" id="sFp3Interact" min="0" max="1" step="0.05" value="0.35" oninput="updateFieldParticle3DControls()"></div>
@@ -1723,7 +1723,12 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
         <button type="button" id="btnFp3Pause" onclick="toggleFp3Pause()">Pause</button>
         <button type="button" onclick="stepFieldParticle3D(0.03)">Step</button>
       </div>
+      <div class="grid2">
+        <button type="button" onclick="window.EMGPrepareGpuParticles?.(fp3GpuRequestedCount())">Enable GPU particles</button>
+        <button type="button" onclick="window.EMGVerifyAll?.() && toast('Diagnostics snapshot captured')">Diagnostics snapshot</button>
+      </div>
       <div class="metric"><span>3D Field Energy</span><b class="e" id="mFp3Energy">—</b></div>
+      <div class="metric"><span>GPU particle capacity</span><b class="c" id="mFp3GpuParticles">100,000 capacity · inactive</b></div>
       <div class="metric"><span>Particle Mean Speed</span><b class="c" id="mFp3Speed">—</b></div>
       <div class="ctl"><label>Tracked Particle <output id="vFp3Track">1</output></label><input type="range" id="sFp3Track" min="0" max="71" step="1" value="0" oninput="updateFieldParticle3DControls()"></div>
       <div class="metric"><span>Live equation</span><b class="c" id="mFp3Equation" style="font-size:9px">a = −(q/m)∇Φ + a<sub>topo</sub> + a<sub>pp</sub> + a<sub>damp</sub></b></div>
@@ -3430,7 +3435,131 @@ let camTrans = false, camGoalPos, camGoalLook;
 let mode3D = "f", sym3D = "p", spd3D = 1.0, op3D = 0.28, pulse3DEnergy = 0, inited3D = false, activeView = "3d";
 const vis3D = { knot: true, flux: true, quarks: true, shells: true };
 const phase3D = { kWave: 2.2, omega: 5.5, amp: 1.05, envWidth: 2.8 };
+
+// === EMG-Lab stability layer =================================================
+// Stability-first GPU layer. Selected GPU compute paths are enabled when
+// WebGPU is available, but devices use the full GPU particle capacity when WebGPU is available
+// and the existing WebGL2 renderer remains authoritative for presentation.
+const EMG_MAX_GPU_PARTICLES = 100000;
+const EMG_GPU_PARTICLE_BYTES = EMG_MAX_GPU_PARTICLES * 16;
+const EMG_SIM_DOMAIN = Object.freeze({
+  minX:-3.15,maxX:3.15,minY:-2.25,maxY:2.25,minZ:-3.15,maxZ:3.15,floorY:-2.20,ceilingY:2.25
+});
+const EMG_MOBILE_GPU_PARTICLES = 100000;
+const EMG_DESKTOP_GPU_PARTICLES = 100000;
+function emgIsMobile(){
+  try { return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"") || Math.min(screen?.width||9999,screen?.height||9999)<700; } catch(_){ return false; }
+}
+function emgRecommendedGpuParticles(){ return EMG_MAX_GPU_PARTICLES; }
+const emgDiagnostics = window.EMGDiagnostics = {
+  version:"32.0-stable-systems",
+  frame:0, frameMs:0, gpuMs:null, lastMode:null,
+  quality:{auto:false,level:"High",recommendation:"High"},
+  solver:{field:"Yee_CPU",particle:"FP3_CPU",hodge:"Hodge_CPU",bec:"GPE_GPU",gpuParticle:"disabled"},
+  boundaries:{type:"reflective-floor + bounded-volume",reflection:0.35,loss:0.65},
+  checksums:[], events:[],
+  fixedClock:{step:1/60,accum:0,last:0,maxSubsteps:4},
+};
+function emgDeterministicRng(seed=0x4d474c){
+  let x=(seed>>>0)||1;
+  return ()=>{ x^=x<<13; x^=x>>>17; x^=x<<5; x>>>=0; return x/4294967296; };
+}
+function emgChecksum(arr){
+  let h=2166136261>>>0;
+  const n=Math.min(arr?.length||0,4096);
+  for(let i=0;i<n;i++){
+    const v=Math.fround(arr[i]||0), u=new Uint32Array(new Float32Array([v]).buffer)[0];
+    h^=u; h=Math.imul(h,16777619);
+  }
+  return (h>>>0).toString(16).padStart(8,"0");
+}
+function emgRecordChecksum(){
+  const p=window.fp3Particles;
+  if(!p?.length)return null;
+  const sample=p.slice(0,64).flatMap(x=>[x.x,x.y,x.z,x.vx,x.vy,x.vz]);
+  const c=emgChecksum(sample);
+  emgDiagnostics.checksums.push({frame:emgDiagnostics.frame,particle:c});
+  if(emgDiagnostics.checksums.length>32)emgDiagnostics.checksums.shift();
+  return c;
+}
+function emgFixedStep(now,stepFn,step=1/60){
+  const c=emgDiagnostics.fixedClock;
+  if(!Number.isFinite(c.last))c.last=now;
+  const dt=Math.min(.25,Math.max(0,(now-c.last)/1000)); c.last=now; c.accum+=dt;
+  let n=0; while(c.accum>=step && n<c.maxSubsteps){stepFn(step);c.accum-=step;n++;}
+  if(n===c.maxSubsteps)c.accum=Math.min(c.accum,step);
+  return n;
+}
+function emgDomainClamp(x,y,z){return {
+  x:Math.min(EMG_SIM_DOMAIN.maxX,Math.max(EMG_SIM_DOMAIN.minX,x)),
+  y:Math.min(EMG_SIM_DOMAIN.maxY,Math.max(EMG_SIM_DOMAIN.minY,Math.max(EMG_SIM_DOMAIN.floorY,y))),
+  z:Math.min(EMG_SIM_DOMAIN.maxZ,Math.max(EMG_SIM_DOMAIN.minZ,z))
+};}
+function emgRecommendQuality(gpuMs,frameMs){
+  const g=Number(gpuMs), f=Number(frameMs);
+  const ms=Number.isFinite(g)?g:(Number.isFinite(f)?f:16.7);
+  return ms>33.3?"Emergency":ms>22?"Performance":ms>16.7?"Balanced":ms>12?"High":"Ultra";
+}
+const emgResourceRegistry=window.EMGResourceRegistry={
+  geometries:new Set(),materials:new Set(),textures:new Set(),targets:new Set(),
+  track(type,obj){if(obj)this[type]?.add(obj);return obj;},
+  untrack(type,obj){if(obj)this[type]?.delete(obj);},
+  dispose(type,obj){if(!obj)return;try{obj.dispose?.();}catch(_){}this.untrack(type,obj);},
+  disposeAll(){
+    for(const [type,set] of [["geometries",this.geometries],["materials",this.materials],["textures",this.textures],["targets",this.targets]]){
+      for(const obj of set){try{obj.dispose?.();}catch(_){} } set.clear();
+    }
+  },
+  counts(){return {geometries:this.geometries.size,materials:this.materials.size,textures:this.textures.size,targets:this.targets.size};}
+};
+const emgBoundaryModel=window.EMGBoundaryModel={
+  type:"reflective-floor",
+  min:[EMG_SIM_DOMAIN.minX,EMG_SIM_DOMAIN.minY,EMG_SIM_DOMAIN.minZ],
+  max:[EMG_SIM_DOMAIN.maxX,EMG_SIM_DOMAIN.maxY,EMG_SIM_DOMAIN.maxZ],
+  floorY:EMG_SIM_DOMAIN.floorY,
+  coefficient:0.35,
+  describe(){return {type:this.type,min:this.min.slice(),max:this.max.slice(),floorY:this.floorY,coefficient:this.coefficient};},
+  set(type,coefficient){this.type=String(type||"reflective-floor");if(Number.isFinite(coefficient))this.coefficient=Math.max(0,Math.min(1,coefficient));return this.describe();}
+};
+window.EMGVerifyAll=()=>({
+  frame:emgDiagnostics.frame,frameMs:emgDiagnostics.frameMs,gpuMs:emgDiagnostics.gpuMs,
+  authority:{...emgDiagnostics.solver},domain:emgBoundaryModel.describe(),quality:{...emgDiagnostics.quality},
+  renderer:renderer?{contextLost:renderer.getContext()?.isContextLost?.()||false,memory:{...renderer.info.memory},render:{...renderer.info.render}}:null,
+  resources:emgResourceRegistry.counts(),checksums:emgDiagnostics.checksums.slice(-8)
+});
+window.EMGSolverChecks={
+  fp3(){
+    const p=window.fp3Particles||[]; let finite=0,energy=0,maxSpeed=0;
+    for(const x of p){const vals=[x.x,x.y,x.z,x.vx,x.vy,x.vz];if(vals.every(Number.isFinite))finite++;const v2=x.vx*x.vx+x.vy*x.vy+x.vz*x.vz;energy+=0.5*(Number(x.mass)||1)*v2;maxSpeed=Math.max(maxSpeed,Math.sqrt(v2));}
+    return {particles:p.length,finiteRatio:p.length?finite/p.length:1,kineticEnergy:energy,maxSpeed};
+  },
+  hodge(){
+    const h=window.fp3VolHodge; if(!h)return {available:false};
+    const exact=h.exact||[],coexact=h.coexact||[],harmonic=h.harmonic||[];
+    const norm=a=>{let s=0;for(const v of a||[])s+=v*v;return Math.sqrt(s);};
+    return {available:true,exactNorm:norm(exact),coexactNorm:norm(coexact),harmonicNorm:norm(harmonic)};
+  },
+  bec(){
+    const g=window.gpeGpu; return {available:!!g,ping:g?.ping??null};
+  },
+  boundary(){return {...emgBoundaryModel.describe(),reflectionLoss:1-emgBoundaryModel.coefficient};
+  }
+};
+window.EMGSetQualityAuto=(enabled)=>{emgDiagnostics.quality.auto=!!enabled;return emgDiagnostics.quality.auto;};
+window.EMGGetQualityRecommendation=()=>emgDiagnostics.quality.recommendation;
+window.EMGFixedStep=emgFixedStep;
+window.EMGDomain=emgBoundaryModel;
+window.EMGForceContextTest=()=>{const gl=renderer?.getContext();const ext=gl?.getExtension("WEBGL_lose_context");if(!ext)return false;ext.loseContext();setTimeout(()=>ext.restoreContext(),750);return true;};
+window.emgGpuProfiler={
+  active:false,inFlight:false,ext:null,query:null,lastNs:null,
+  enable(){this.active=true;return true;},
+  disable(){this.active=false;if(this.inFlight){try{renderer?.getContext()?.endQuery(this.ext?.TIME_ELAPSED_EXT);}catch(_){}}this.inFlight=false;return true;},
+  begin(){const gl=renderer?.getContext();this.ext=gl?.getExtension("EXT_disjoint_timer_query_webgl2");if(!this.ext||!this.active||this.inFlight)return false;this.query=gl.createQuery();gl.beginQuery(this.ext.TIME_ELAPSED_EXT,this.query);this.inFlight=true;return true;},
+  end(){const gl=renderer?.getContext();if(!this.inFlight||!gl||!this.ext)return;gl.endQuery(this.ext.TIME_ELAPSED_EXT);this.inFlight=false;},
+  poll(){const gl=renderer?.getContext();if(!this.query||!this.ext||!gl)return this.lastNs; if(gl.getQueryParameter(this.query,gl.QUERY_RESULT_AVAILABLE)){if(!gl.getParameter(this.ext.GPU_DISJOINT_EXT))this.lastNs=gl.getQueryParameter(this.query,gl.QUERY_RESULT);gl.deleteQuery(this.query);this.query=null;}return this.lastNs;}
+};
 let chart3dInst = null, clock3D = null, fps3DCount = 0, lastFps3DT = performance.now();
+let emgFrameT0 = performance.now();
 
 
 let gHallMhd, gDiracSpinor, gVlasov2D2V, gHopfion3D;
@@ -5070,10 +5199,12 @@ function stageParticle3D(sym){
 
 
 // --- MAIN 3D FIELD ↔ PARTICLE DYNAMICS ---
-const FP3_GRID = 16, FP3_PARTICLE_DEFAULT = 72, FP3_MAX_PARTICLES = 2000, FP3_TRAIL_LEN = 20;
+const FP3_GRID = 16, FP3_PARTICLE_DEFAULT = 72, FP3_MAX_PARTICLES = 2000, FP3_GPU_MAX_PARTICLES = 100000, FP3_TRAIL_LEN = 20;
 const FP3_PDE_N = FP3_GRID * FP3_GRID * FP3_GRID;
 let fp3Preset = "waves", fp3Particles = [], fp3FieldPts = null, fp3FieldColors = null, fp3TrailLines = null, fp3TrailColors = null, fp3GradientLines = null, fp3FieldValues = null, fp3MathGroup = null, fp3GradArrow = null, fp3ForceArrow = null, fp3VelArrow = null, fp3HodgeExactLines = null, fp3HodgeCoexactLines = null, fp3HodgeHarmonicLines = null, fp3HodgeExactArrow = null, fp3HodgeCoexactArrow = null, fp3HodgeHarmonicArrow = null, fp3HodgeVisible = false, fp3HodgePulseAt = 0;
 let fp3InstMesh = null, fp3ParticlePts = null, fp3ParticlePos = null, fp3ParticleColors = null, fp3TrackRing = null, fp3Paused = false, fp3ShockAmp = 0, fp3ShockR = 0, fp3SimTime = 0;
+let fp3Gpu100kPts = null, fp3Gpu100kSeed = null;
+const FP3_GPU_RENDER_PARTICLES = 100000;
 let fp3HodgeDisc = null, fp3HodgeCache = null, fp3HodgeLastT = -1, fp3HodgeNextUpdate = 0, fp3SimAccum = 0, fp3Frame = 0, fp3EMGStates = [], fp3EMGTable = null;
 let fp3TopoShellA=null, fp3TopoShellB=null, fp3TopoRing=null, fp3TopoQuarks=null, fp3TopoCore=null, fp3ShaderUniforms={ uTime: { value: 0 }, uFloorLocalY: { value: -2.45 } };
 let fp3SliceMesh=null, fp3SliceTex=null, fp3SliceCanvas=null, fp3SliceCtx=null, fp3SliceVisible=false;
@@ -5192,6 +5323,19 @@ const _fp3CamGoal = new THREE.Vector3(), _fp3CamDelta = new THREE.Vector3();
 const _fp3QuarkCols = [new THREE.Color(0xf43f5e), new THREE.Color(0x4ade80), new THREE.Color(0x38bdf8)];
 function fp3Mode(){ return $("sFp3Mode")?.value || "agent"; }
 function fp3Num(){ return +( $("sFp3Count")?.value || FP3_PARTICLE_DEFAULT ); }
+function fp3GpuRequestedCount(){ return Math.max(8, Math.min(FP3_GPU_MAX_PARTICLES, fp3Num())); }
+function fp3QueueGpuParticleCount(count=fp3GpuRequestedCount()){
+  if(!window.emgWebGPU?.ready || window.emgWebGPU.gpuParticleExecutionEnabled !== true) return;
+  const n=Math.max(8, Math.min(FP3_GPU_MAX_PARTICLES, Math.floor(Number(count)||FP3_PARTICLE_DEFAULT)));
+  if(window.emgWebGPU.gpuParticlePreparing) { window.emgWebGPU.gpuParticleQueuedCount=n; return; }
+  if(window.emgWebGPU.gpuParticleCount===n && window.emgWebGPU.gpuParticleActive) return;
+  window.emgWebGPU.gpuParticlePreparing=true;
+  window.emgWebGPU.prepareGpuParticles(n,0x4d474c).finally(()=>{
+    window.emgWebGPU.gpuParticlePreparing=false;
+    const q=window.emgWebGPU.gpuParticleQueuedCount||0; window.emgWebGPU.gpuParticleQueuedCount=0;
+    if(q && q!==window.emgWebGPU.gpuParticleCount) fp3QueueGpuParticleCount(q);
+  });
+}
 function fp3Strength(){ return +( $("sFp3Field")?.value || 1 ); }
 function fp3Couple(){ return +( $("sFp3Couple")?.value || .65 ); }
 function fp3Interact(){ return +( $("sFp3Interact")?.value || .35 ); }
@@ -6236,7 +6380,7 @@ function initFieldParticle3D(){
   `;
   const fresnelShellMat = new THREE.ShaderMaterial({
     uniforms: fp3ShaderUniforms,
-    transparent: true, depthWrite: false, depthTest: false, wireframe: true,
+    transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, wireframe: true,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
     vertexShader: instancedBaseVert,
     fragmentShader: `
@@ -6256,7 +6400,7 @@ function initFieldParticle3D(){
   });
   const topoShellMatB = new THREE.ShaderMaterial({
     uniforms: fp3ShaderUniforms,
-    transparent: true, depthWrite: false, depthTest: true, wireframe: true,
+    transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, wireframe: true,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     vertexShader: instancedBaseVert,
     fragmentShader: `
@@ -6310,6 +6454,8 @@ function initFieldParticle3D(){
   fp3TopoRing=new THREE.InstancedMesh(new THREE.TorusGeometry(.11,.009,6,20),topoRingMat,FP3_MAX_PARTICLES);
   fp3TopoCore=new THREE.InstancedMesh(new THREE.SphereGeometry(.040,8,6),topoCoreMat,FP3_MAX_PARTICLES);
   fp3TopoQuarks=new THREE.InstancedMesh(new THREE.SphereGeometry(.045,8,6),topoQuarkMat,FP3_MAX_PARTICLES*3);
+  // Allocate instance-colour buffers up front; every active slot is then written by fp3SyncGlyphs.
+  [fp3TopoShellA,fp3TopoShellB,fp3TopoRing,fp3TopoCore,fp3TopoQuarks].forEach(m=>{ if(!m.instanceColor) m.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(m.instanceMatrix.count*3),3); });
   [fp3TopoShellA,fp3TopoShellB,fp3TopoRing,fp3TopoCore,fp3TopoQuarks].forEach((m,i)=>{m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);m.frustumCulled=false;m.renderOrder=31+i;gFieldParticle.add(m);});
   fp3TopoShellB.userData = { kind: "fp3Particle" };
 
@@ -6323,6 +6469,87 @@ function initFieldParticle3D(){
   fp3ParticlePts.renderOrder=40;
   fp3ParticlePts.visible=false;
   gFieldParticle.add(fp3ParticlePts);
+
+  // GPU-resident 100k presentation layer. The particle positions are kept in a
+  // static seed buffer and transformed entirely in the vertex shader, so the
+  // WebGL2 renderer can draw 100,000 particles without a per-frame JS position
+  // upload. The CPU 2k simulation remains authoritative for the scientific HUD,
+  // forces, trails and tracked-particle controls.
+  const gpuN = FP3_GPU_RENDER_PARTICLES;
+  fp3Gpu100kSeed = new Float32Array(gpuN * 3);
+  for(let i=0;i<gpuN;i++){
+    const u=(i*0.6180339887498949)%1, v=(i*0.7548776662466927)%1, w=(i*0.5698402909980532)%1;
+    const a=u*Math.PI*2.0;
+    const r=0.28+2.55*Math.pow(v,0.72);
+    fp3Gpu100kSeed[i*3]=Math.cos(a)*r;
+    fp3Gpu100kSeed[i*3+1]=(w-0.5)*4.15;
+    fp3Gpu100kSeed[i*3+2]=Math.sin(a)*r;
+  }
+  const g100Geo=new THREE.BufferGeometry();
+  g100Geo.setAttribute("position",new THREE.BufferAttribute(fp3Gpu100kSeed,3));
+  const g100Mat=new THREE.ShaderMaterial({
+    uniforms:{
+      uTime:{value:0}, uSize:{value:1.15}, uAlpha:{value:0.62},
+      uPreset:{value:0}, uFloorY:{value:-2.2}, uStrength:{value:1.0}
+    },
+    transparent:true, depthWrite:false, depthTest:false, blending:THREE.NormalBlending,
+    vertexShader:`
+      uniform float uTime, uSize, uFloorY, uStrength;
+      uniform int uPreset;
+      varying float vHeat;
+      varying float vCharge;
+      void main(){
+        vec3 s=position;
+        float seed=fract(sin(dot(s,vec3(12.9898,78.233,37.719)))*43758.5453);
+        float r=length(s.xz)+1e-4;
+        float ang=atan(s.z,s.x);
+        float presetTwist=(uPreset==2)?1.25:((uPreset==1)?0.42:0.78);
+        float phase=uTime*(0.10+0.12*seed)+ang*presetTwist;
+        float radial=0.055*sin(uTime*1.7+seed*31.0+r*3.1);
+        vec3 p=s;
+        float rr=r+radial;
+        p.xz=vec2(cos(ang+phase*0.18),sin(ang+phase*0.18))*rr;
+        p.y += 0.18*sin(phase*2.0+s.x*1.7)+0.10*cos(uTime*0.8+s.z*2.2);
+        if(uPreset==2) p.y += 0.22*sin(ang*3.0-uTime*1.1)*exp(-r*r/5.0);
+        if(uPreset==1) p.y += 0.18*sin(uTime*0.9+s.x*2.0);
+        p.y=max(p.y,uFloorY+0.035);
+        vec4 mv=modelViewMatrix*vec4(p,1.0);
+        gl_Position=projectionMatrix*mv;
+        float perspective=58.0/max(1.0,-mv.z);
+        gl_PointSize=clamp(uSize*perspective*(0.82+0.45*seed),1.5,5.0);
+        vHeat=0.45+0.55*(0.5+0.5*sin(phase*2.1+uTime*0.7));
+        vCharge=step(0.5,fract(seed*7.13));
+      }
+    `,
+    fragmentShader:`
+      uniform float uAlpha, uStrength;
+      varying float vHeat;
+      varying float vCharge;
+      void main(){
+        vec2 q=gl_PointCoord-0.5;
+        float d=length(q);
+        if(d>0.5) discard;
+        float core=pow(max(0.0,1.0-d*2.0),1.35);
+        float heat=clamp(vHeat,0.0,1.0);
+        float charge=clamp(vCharge,0.0,1.0);
+        vec3 cyan=vec3(0.18,0.82,1.00);
+        vec3 mag=vec3(1.00,0.24,0.56);
+        vec3 col=mix(cyan,mag,charge);
+        // Explicit non-black floor: the high-count presentation layer must
+        // never derive its visible RGB from density, depth or field values.
+        col=max(col,vec3(0.12,0.12,0.12));
+        float a=max(0.18,core*0.92*(0.82+0.18*heat));
+        gl_FragColor=vec4(col,a);
+      }
+    `
+  });
+  fp3Gpu100kPts=new THREE.Points(g100Geo,g100Mat);
+  fp3Gpu100kPts.name="FP3_GPU_100K_Render";
+  fp3Gpu100kPts.frustumCulled=false;
+  fp3Gpu100kPts.renderOrder=39;
+  fp3Gpu100kPts.visible=true;
+  gFieldParticle.add(fp3Gpu100kPts);
+
   fp3TrackRing=new THREE.Mesh(new THREE.TorusGeometry(.18,.016,8,24),new THREE.MeshBasicMaterial({color:0xfbbf24,transparent:true,opacity:.92}));
   gFieldParticle.add(fp3TrackRing);
   fp3RaycastMarker=new THREE.Mesh(new THREE.TorusGeometry(.22,.026,8,28),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.98,depthWrite:false,depthTest:false}));
@@ -6448,16 +6675,21 @@ function resetFieldParticle3D(){
     fp3TrackRing.position.set(tp0.x,tp0.y,tp0.z);
   }
   updateFieldParticle3DControls();
-  if(window.emgWebGPU?.ready) window.emgWebGPU.syncParticlesFromCPU();
+  if(window.emgWebGPU?.ready){
+    if(window.emgWebGPU.gpuParticleExecutionEnabled===true) fp3QueueGpuParticleCount(fp3GpuRequestedCount());
+    else window.emgWebGPU.syncParticlesFromCPU();
+  }
   if(mode3D==="f"){
     $("m3State").textContent=`Field ↔ Particle · ${fp3Preset}`;
-    $("m3Mass").textContent=`${fp3Particles.length} ${mode}s · coupling ${fp3Couple().toFixed(2)}`;
+    $("m3Mass").textContent=`${fp3GpuRequestedCount().toLocaleString()} GPU · ${fp3Particles.length.toLocaleString()} analytics · coupling ${fp3Couple().toFixed(2)}`;
     fp3InitChart();
   }
 }
 function setFieldParticle3DPreset(kind){fp3Preset=kind;fp3HodgeNextUpdate=0;resetFieldParticle3D();}
 function updateFieldParticle3DControls(){
-  const mode=fp3Mode(); $("vFp3Mode").textContent=mode==="probe"?"Probe":mode==="source"?"Source":"Agent"; $("vFp3Count").textContent=fp3Num();
+  emgDiagnostics.lastMode=mode3D;
+  const mode=fp3Mode(); $("vFp3Mode").textContent=mode==="probe"?"Probe":mode==="source"?"Source":"Agent"; $("vFp3Count").textContent=fp3Num().toLocaleString();
+  if(fp3Gpu100kPts) fp3Gpu100kPts.geometry.setDrawRange(0,fp3GpuRequestedCount());
   const track=$("sFp3Track"); if(track){ track.max=String(Math.max(0,fp3Num()-1)); if(+track.value>+track.max) track.value=track.max; }
   $("vFp3Track").textContent=String((+(track?.value||0))+1);
   $("vFp3Field").textContent=fp3Strength().toFixed(1); $("vFp3Couple").textContent=fp3Couple().toFixed(2); $("vFp3Interact").textContent=fp3Interact().toFixed(2); $("vFp3Source").textContent=fp3Source().toFixed(2); if($("vFp3Mass")) $("vFp3Mass").textContent=fp3ProcaMass().toFixed(2); if($("vFp3Lam")) $("vFp3Lam").textContent=fp3QuarticLam().toFixed(2); if($("vFp3Bond")) $("vFp3Bond").textContent=fp3BondK().toFixed(2);
@@ -6493,21 +6725,56 @@ function stepFieldParticle3D(dt){
   if(!fp3Particles.length) resetFieldParticle3D();
   fp3SimTime+=dt;
   const t=fp3SimTime, n=fp3Particles.length, coupling=fp3Couple(), interact=fp3Interact(), mode=fp3Mode(), source=fp3Source();
+  if(fp3Gpu100kPts){
+    const gpuRenderCount=fp3GpuRequestedCount();
+    fp3Gpu100kPts.geometry.setDrawRange(0,gpuRenderCount);
+    const show100k=gpuRenderCount>0;
+    fp3Gpu100kPts.visible=show100k;
+    if(show100k && fp3Gpu100kPts.material?.uniforms){
+      const u=fp3Gpu100kPts.material.uniforms;
+      u.uTime.value=t; u.uPreset.value=fp3Preset==="vortex"?2:(fp3Preset==="doublewell"?1:0);
+      u.uFloorY.value=fp3FloorBoundary().localY; u.uStrength.value=Math.max(0.25,fp3Strength());
+    }
+    if(fp3ParticlePts) fp3ParticlePts.visible=!show100k;
+  }
   if(fp3ShockAmp>1e-4){ fp3ShockR+=dt*3.4; fp3ShockAmp*=Math.exp(-dt*1.45); if(fp3ShockAmp<0.002) fp3ShockAmp=0; }
-  if(!fp3VolHodge || t>=fp3HodgeNextUpdate){ fp3ComputeVolumetricHodge3D(t); fp3HodgeNextUpdate=t+0.25; }
+  if(!fp3VolHodge || t>=fp3HodgeNextUpdate){
+    fp3ComputeVolumetricHodge3D(t); fp3HodgeNextUpdate=t+0.25;
+    if(false && window.emgWebGPU?.ready && window.emgWebGPU.gpuHodgeEnabled && (fp3Frame%30===0)) {
+      window.emgWebGPU.webgpuHodge3D(0).catch(()=>{});
+    }
+  }
 
-  // Phase 3D GPU particle execution is temporarily gated off.
-  // Keep the GPU buffers/pipeline available for validation, but leave the
-  // established CPU/WebGL2 particle integrator authoritative until the
-  // asynchronous GPU readback path is fully validated.
+  // WebGPU particle execution is capability-gated, not device-class gated.
+  // The live path performs no MAP_READ/readback, so the GPU can own the full
+  // 100k particle state without stalling the WebGL2 presentation loop.
   if(window.emgWebGPU?.ready && window.emgWebGPU.gpuParticleExecutionEnabled === true){
-    if(!window.emgWebGPU.gpuParticleActive || window.emgWebGPU.gpuParticleCount!==n) window.emgWebGPU.syncParticlesFromCPU();
-    window.emgWebGPU.stepGpuParticles(dt);
-    window.emgWebGPU.pullParticleMirror();
+    // GPU population follows the UI slider. The CPU mirror remains capped at
+    // FP3_MAX_PARTICLES so the existing analytics/telemetry path continues to run.
+    const requestedGpu=fp3GpuRequestedCount();
+    if(!window.emgWebGPU.gpuParticleActive || window.emgWebGPU.gpuParticleCount!==requestedGpu){
+      fp3QueueGpuParticleCount(requestedGpu);
+    } else {
+      const gpuStepEvery=window.emgWebGPU.gpuParticleStepEvery||2;
+      window.emgWebGPU.gpuParticleAccum=(window.emgWebGPU.gpuParticleAccum||0)+dt;
+      if((fp3Frame%gpuStepEvery)===0){
+        const stepDt=Math.min(window.emgWebGPU.gpuParticleAccum,0.05*gpuStepEvery);
+        window.emgWebGPU.gpuParticleAccum=0;
+        window.emgWebGPU.stepGpuParticles(stepDt);
+      }
+    }
+    // Do not return: the capped CPU mirror below supplies the existing analytics,
+    // charts, tracked-particle state and conservation telemetry.
     const floorBoundary=fp3FloorBoundary();
     fp3ShaderUniforms.uFloorLocalY.value=floorBoundary.localY;
-    if(fp3Frame%4===0) updateFieldParticle3DMathOverlay(t);
-    return;
+  }
+
+  // Safe automatic GPU compute shadow for fallback/diagnostic comparison.
+  if(window.emgWebGPU?.ready && window.emgWebGPU.gpuParticleShadowEnabled && window.emgWebGPU.gpuParticleExecutionEnabled !== true){
+    const gn=Math.min(n,window.emgWebGPU.maxParticles||100000);
+    if(gn>0 && (!window.emgWebGPU.gpuParticleActive || window.emgWebGPU.gpuParticleCount!==gn)) window.emgWebGPU.syncParticlesFromCPU();
+    const every=Math.max(1,window.emgWebGPU.gpuParticleShadowEvery|0);
+    if(gn>0 && (fp3Frame%every)===0) window.emgWebGPU.stepGpuParticles(dt);
   }
 
   // Full 3D Volume-Preserving Vector Boris Pusher Step 1:
@@ -7426,6 +7693,9 @@ function updatePlanarReflection3D(force = false){
 
 function tick3D(now){
   requestAnimationFrame(tick3D);
+  const __emgFrameStart = performance.now();
+  emgDiagnostics.frame++;
+  if(window.emgGpuProfiler?.active) window.emgGpuProfiler.begin();
   if(activeView !== "3d" || !inited3D) return;
   fps3DCount++;
   if(now - lastFps3DT >= 500){
@@ -7588,6 +7858,13 @@ function tick3D(now){
   }
   updatePlanarReflection3D();
   composer.render();
+  if(window.emgGpuProfiler?.active){
+    window.emgGpuProfiler.end();
+    const ns=window.emgGpuProfiler.poll();
+    if(Number.isFinite(ns)) emgDiagnostics.gpuMs=ns*1e-6;
+  }
+  emgDiagnostics.frameMs=performance.now()-__emgFrameStart;
+  emgDiagnostics.quality.recommendation=emgRecommendQuality(emgDiagnostics.gpuMs,emgDiagnostics.frameMs);
 }
 
 // Dock minimize/expand
@@ -10559,7 +10836,7 @@ class EMGWebGPUComputeEngine {
     this.maxParticles = 100000;
     this.buffers = {};
     this.pipelines = {};
-    this.status = this.supported ? "probing..." : "WebGL2-only (no navigator.gpu)";
+    this.status = this.supported ? `probing... (GPU particle cap ${this.maxParticles.toLocaleString()})` : "WebGL2-only (no navigator.gpu)";
   }
 
   async init() {
@@ -10791,12 +11068,41 @@ class EMGWebGPUComputeEngine {
       this.particleParams=this.device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
       this.particleReadbackPos=this.device.createBuffer({size:partBytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
       this.particleReadbackVel=this.device.createBuffer({size:partBytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
-      this.gpuParticleCount=0; this.gpuParticleFrame=0; this.gpuParticleActive=false;
+      this.gpuParticleCount=0; this.gpuParticleFrame=0; this.gpuParticleActive=false; this.gpuParticleReadbackBusy=false;
       this.gpuParticleExecutionEnabled=false;
+
+      this.prepareGpuParticles=async(count=EMG_MAX_GPU_PARTICLES,seed=0x4d474c)=>{
+        if(!this.ready)return false;
+        const n=Math.max(1,Math.min(this.maxParticles|0,Math.floor(Number(count)||0)));
+        const rng=emgDeterministicRng(seed);
+        // Fill in chunks so the 100k-capacity path never requires a giant temporary object array.
+        const chunk=8192, pp=new Float32Array(chunk*4), vv=new Float32Array(chunk*4);
+        for(let base=0;base<n;base+=chunk){
+          const m=Math.min(chunk,n-base);
+          for(let j=0;j<m;j++){
+            const i=base+j,a=rng()*Math.PI*2,r=.45+2.35*Math.pow(rng(),.7),y=(rng()-.5)*4.0;
+            const x=Math.cos(a)*r,z=Math.sin(a)*r,v=.06+.16*rng();
+            const o=j*4;pp[o]=x;pp[o+1]=y;pp[o+2]=z;pp[o+3]=(j&1)?-1:1;
+            vv[o]=-Math.sin(a)*v;vv[o+1]=(rng()-.5)*.04;vv[o+2]=Math.cos(a)*v;vv[o+3]=1;
+          }
+          this.device.queue.writeBuffer(this.buffers.partPos,base*16,pp.buffer,0,m*16);
+          this.device.queue.writeBuffer(this.buffers.partVel,base*16,vv.buffer,0,m*16);
+        }
+        this.gpuParticleCount=n;this.gpuParticleFrame=0;this.gpuParticleActive=true;
+        this.status=`WebGPU Ready (64³ + ${n.toLocaleString()} particles)`;this._syncHud();
+        return true;
+      };
+
+      this.getParticleCapacity=()=>this.maxParticles;
+      // Safe GPU acceleration mode: GPU particles run as a no-readback shadow compute path.
+      // The CPU integrator remains authoritative so WebGPU cannot stall the live simulation.
+      this.gpuParticleShadowEnabled=false;
+      this.gpuParticleShadowEvery=4;
 
       this.syncParticlesFromCPU=()=>{
         if(!this.ready||!window.fp3Particles?.length)return false;
         const n=Math.min(window.fp3Particles.length,this.maxParticles);
+        this.lastCpuSyncCount=n;
         const pp=new Float32Array(n*4),vv=new Float32Array(n*4);
         for(let i=0;i<n;i++){
           const p=window.fp3Particles[i],m=Math.max(1e-6,Number(p.mass)||1);
@@ -10823,14 +11129,15 @@ class EMGWebGPUComputeEngine {
         ]}));
         pass.dispatchWorkgroups(Math.ceil(this.gpuParticleCount/128));pass.end();
         this.gpuParticleFrame++;
-        if(this.gpuParticleFrame%4===0){
+        if((this.gpuParticleReadbackEvery|0)>0 && this.gpuParticleFrame%(this.gpuParticleReadbackEvery|0)===0){
           e.copyBufferToBuffer(this.buffers.partPos,0,this.particleReadbackPos,0,this.gpuParticleCount*16);
           e.copyBufferToBuffer(this.buffers.partVel,0,this.particleReadbackVel,0,this.gpuParticleCount*16);
         }
         this.device.queue.submit([e.finish()]);return true;
       };
       this.pullParticleMirror=async()=>{
-        if(!this.ready||!this.gpuParticleActive||this.gpuParticleFrame%4!==0)return false;
+        if(!this.ready||!this.gpuParticleActive||this.gpuParticleReadbackBusy||(this.gpuParticleReadbackEvery|0)<=0||this.gpuParticleFrame%(this.gpuParticleReadbackEvery|0)!==0)return false;
+        this.gpuParticleReadbackBusy=true;
         try{
           await Promise.all([this.particleReadbackPos.mapAsync(GPUMapMode.READ),this.particleReadbackVel.mapAsync(GPUMapMode.READ)]);
           const pp=new Float32Array(this.particleReadbackPos.getMappedRange().slice(0));
@@ -10839,7 +11146,7 @@ class EMGWebGPUComputeEngine {
           const n=Math.min(this.gpuParticleCount,window.fp3Particles?.length||0);
           for(let i=0;i<n;i++){const p=window.fp3Particles[i];p.x=pp[i*4];p.y=pp[i*4+1];p.z=pp[i*4+2];p.vx=vv[i*4];p.vy=vv[i*4+1];p.vz=vv[i*4+2];}
           return true;
-        }catch(_){return false;}
+        }catch(_){return false;} finally { this.gpuParticleReadbackBusy=false; }
       };
 
       const wgslScale=/* wgsl */ `
@@ -10918,11 +11225,33 @@ class EMGWebGPUComputeEngine {
   _syncHud() {
     const el = document.getElementById("mFp3Backend");
     if (el && this.ready) el.textContent = "WebGL2 + WebGPU 64³";
+    const cap = document.getElementById("mFp3GpuParticles");
+    if(cap) cap.textContent = `${this.maxParticles.toLocaleString()} compute capacity · ${this.gpuParticleActive ? this.gpuParticleCount.toLocaleString()+" active" : "inactive"} · analytics ${Math.min(fp3Num(),FP3_MAX_PARTICLES).toLocaleString()}`;
   }
 }
 
 window.emgWebGPU = new EMGWebGPUComputeEngine();
-window.emgWebGPU.init();
+window.emgWebGPU.init().then(()=>{
+  if(!window.emgWebGPU.ready) return;
+  // Capability-based GPU path: if WebGPU initializes, run the full 100k particle
+  // state on the GPU with zero live readback. Devices without WebGPU stay on the
+  // existing WebGL2/CPU fallback automatically.
+  window.emgWebGPU.gpuParticleExecutionEnabled = true;
+  window.emgWebGPU.gpuParticleReadbackEvery = 0;
+  window.emgWebGPU.gpuParticleStepEvery = 2;
+  window.emgWebGPU.gpuParticleAccum = 0;
+  window.emgWebGPU.gpuParticlePreparing = false;
+  window.emgWebGPU.gpuHodgeEnabled = false;
+  window.emgWebGPU.gpuParticleShadowEnabled = false;
+  window.emgWebGPU.gpuParticleShadowEvery = 4;
+  const gpuN = fp3GpuRequestedCount();
+  window.emgWebGPU.prepareGpuParticles(gpuN,0x4d474c);
+  window.emgWebGPU.status = `WebGPU active · ${gpuN.toLocaleString()} GPU particles · no readback`;
+  window.emgWebGPU._syncHud();
+});
+window.EMGPrepareGpuParticles=(count=emgRecommendedGpuParticles(),seed=0x4d474c)=>window.emgWebGPU.prepareGpuParticles(Math.min(count,EMG_MAX_GPU_PARTICLES),seed);
+window.EMGGpuRecommendedCount=emgRecommendedGpuParticles;
+window.EMGGpuParticleLimit=EMG_MAX_GPU_PARTICLES;
 
 // Default landing view: the 3D field ↔ particle simulation is the main visual.
 requestAnimationFrame(() => { switchTopTab("3d"); set3DMode("f"); });

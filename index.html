@@ -3398,7 +3398,8 @@ function updateSlice3D(val){
   const v = +val;
   if(!inited3D || !renderer || !clipPlane3D) return;
   if(v >= 35){
-    renderer.localClippingEnabled = false;
+    // Keep local clipping enabled for floor-intersecting decorative rings.
+    renderer.localClippingEnabled = true;
     $("vSliceY").textContent = "Off";
   } else {
     renderer.localClippingEnabled = true;
@@ -3818,6 +3819,38 @@ window.keepSimulationAboveBase = function(){
   if(lift > 0.001) activeSim.position.y += lift;
 };
 
+// Clip only decorative torus meshes that physically cross the shared floor.
+// The clipping plane keeps the portion above the deck and removes the buried
+// portion, instead of moving or flattening the entire ring.
+const LAB_RING_FLOOR_CLIP = new THREE.Plane(new THREE.Vector3(0, 1, 0), -LAB_BASE_WORLD_Y);
+window.clipFloorIntersectingRings = function(){
+  if(!renderer) return;
+  renderer.localClippingEnabled = true;
+  const roots = [window.labBaseDecorRoot, ...labScenes.map(entry => entry?.group)].filter(Boolean);
+  const floorY = LAB_BASE_WORLD_Y;
+  const bounds = new THREE.Box3();
+  roots.forEach(root => {
+    root.updateMatrixWorld(true);
+    root.traverse(obj => {
+      if(!obj.isMesh || !obj.geometry || obj.geometry.type !== 'TorusGeometry') return;
+      bounds.setFromObject(obj);
+      // Only clip rings whose tube actually crosses the floor plane.
+      if(bounds.min.y < floorY - 1e-4 && bounds.max.y > floorY + 1e-4){
+        const source = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const clipped = source.map(mat => {
+          const m = mat.clone();
+          m.clippingPlanes = [LAB_RING_FLOOR_CLIP];
+          m.clipIntersection = false;
+          m.needsUpdate = true;
+          return m;
+        });
+        obj.material = Array.isArray(obj.material) ? clipped : clipped[0];
+        obj.userData.floorClipped = true;
+      }
+    });
+  });
+};
+
 window.alignLabBaseToSimulation = function(){
     const simGroups = [
       window.gCorpuscle, window.gPhoton, window.gBH, window.gKKT, window.gHodge,
@@ -3847,6 +3880,7 @@ window.alignLabBaseToSimulation = function(){
       entry.group.position.y = baseY + 1.38;
       entry.group.updateMatrixWorld(true);
     });
+    window.clipFloorIntersectingRings();
   };
 
   window.setLabScene = function(idx, customLabel){

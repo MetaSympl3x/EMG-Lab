@@ -1,0 +1,10 @@
+  #emgCommandPalette{position:fixed;inset:0;z-index:10000;display:none;align-items:flex-start;justify-content:center;padding:10vh 16px;background:rgba(2,6,23,.58);backdrop-filter:blur(8px)}
+  #emgCommandPalette.show{display:flex}
+  .emg-cp-panel{width:min(720px,94vw);max-height:72vh;overflow:auto;background:rgba(7,16,28,.97);border:1px solid rgba(148,163,184,.24);box-shadow:0 24px 80px rgba(0,0,0,.45);padding:14px}
+  .emg-cp-head{display:flex;gap:8px;align-items:center;margin-bottom:10px}
+  .emg-cp-head input{flex:1;min-width:0;padding:10px 12px;border:1px solid rgba(148,163,184,.25);background:#020617;color:#e2e8f0;font:13px 'JetBrains Mono',monospace;outline:none}
+  .emg-cp-hint{font:10px 'JetBrains Mono',monospace;color:#64748b;white-space:nowrap}
+  .emg-cp-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .emg-cp-item{text-align:left;padding:9px 10px;border:1px solid rgba(148,163,184,.13);background:rgba(15,23,42,.72);color:#cbd5e1;cursor:pointer;font:11px 'JetBrains Mono',monospace}
+  .emg-cp-item:hover,.emg-cp-item:focus{border-color:#38bdf8;color:#fff;outline:none}
+  @media(max-width:600px){.emg-cp-list{grid-template-columns:1fr}}

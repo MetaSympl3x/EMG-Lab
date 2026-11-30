@@ -5324,6 +5324,14 @@ const _fp3QuarkCols = [new THREE.Color(0xf43f5e), new THREE.Color(0x4ade80), new
 function fp3Mode(){ return $("sFp3Mode")?.value || "agent"; }
 function fp3Num(){ return +( $("sFp3Count")?.value || FP3_PARTICLE_DEFAULT ); }
 function fp3GpuRequestedCount(){ return Math.max(8, Math.min(FP3_GPU_MAX_PARTICLES, fp3Num())); }
+// Expand the GPU presentation volume with population while preserving particle
+// density. A 50x population increase (2k -> 100k) yields a 3.684x linear scale.
+// This is a render-space change only; CPU analytics and field-solver coordinates
+// remain in their original physical domain.
+function fp3GpuDomainScale(count=fp3GpuRequestedCount()){
+  const n=Math.max(1,Math.min(FP3_GPU_MAX_PARTICLES,Number(count)||1));
+  return Math.max(1,Math.min(4.0,Math.cbrt(n/2000)));
+}
 function fp3QueueGpuParticleCount(count=fp3GpuRequestedCount()){
   if(!window.emgWebGPU?.ready || window.emgWebGPU.gpuParticleExecutionEnabled !== true) return;
   const n=Math.max(8, Math.min(FP3_GPU_MAX_PARTICLES, Math.floor(Number(count)||FP3_PARTICLE_DEFAULT)));
@@ -6730,6 +6738,10 @@ function stepFieldParticle3D(dt){
     fp3Gpu100kPts.geometry.setDrawRange(0,gpuRenderCount);
     const show100k=gpuRenderCount>0;
     fp3Gpu100kPts.visible=show100k;
+    // Dynamically enlarge the rendered simulation volume as the population rises.
+    // Scale the cloud, not the point sprites, so particles retain their screen size.
+    const domainScale=fp3GpuDomainScale(gpuRenderCount);
+    fp3Gpu100kPts.scale.set(domainScale,domainScale,domainScale);
     if(show100k && fp3Gpu100kPts.material?.uniforms){
       const u=fp3Gpu100kPts.material.uniforms;
       u.uTime.value=t; u.uPreset.value=fp3Preset==="vortex"?2:(fp3Preset==="doublewell"?1:0);

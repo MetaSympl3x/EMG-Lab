@@ -370,40 +370,22 @@ function init3DCore(){
   // Procedural micro-surface maps keep the laboratory hardware detailed
   // without adding external assets or network dependencies.
   function makeLabPbrMaps(){
-    const size = window.emgQualityTier === "low" ? 256 : 512;
+    const size = 96;
     const mk = () => { const c=document.createElement("canvas"); c.width=c.height=size; return c; };
     const nc=mk(), rc=mk(), nx=nc.getContext("2d"), rx=rc.getContext("2d");
     const nd=nx.createImageData(size,size), rd=rx.createImageData(size,size);
-    const rowSeed=new Float32Array(size);
-    let hSeed=0x517cc1b7;
-    for(let y=0;y<size;y++){
-      hSeed=(Math.imul(hSeed^(hSeed>>>15),0x85ebca6b)+0xc2b2ae35)|0;
-      rowSeed[y]=((hSeed>>>16)&255)/255.0;
-    }
-    const half=size>>1;
-    for(let y=0;y<size;y++){
-      const streak=(rowSeed[y]-0.5)*14.0;
-      const seamY=(y<2||Math.abs(y-half)<2)?1:0;
-      for(let x=0;x<size;x++){
-        const i=(y*size+x)*4;
-        const seamX=(x<2||Math.abs(x-half)<2)?1:0;
-        const fine=(Math.imul((x*73856093)^(y*19349663),0x27d4eb2d)>>>24)/255.0;
-        const micro=(fine-0.5)*6.0;
-        const bevelX=x<2?22:(Math.abs(x-half)<2?(x<half?-20:20):0);
-        const bevelY=y<2?22:(Math.abs(y-half)<2?(y<half?-20:20):0);
-        const nrmX=Math.max(0,Math.min(255,128+bevelX+micro*0.4));
-        const nrmY=Math.max(0,Math.min(255,128+bevelY+streak*0.35+micro*0.6));
-        nd.data[i]=nrmX; nd.data[i+1]=nrmY; nd.data[i+2]=255; nd.data[i+3]=255;
-        const roughBase=126+streak*1.4+micro*1.6+(seamX||seamY?38:0);
-        const r=Math.max(96,Math.min(200,roughBase));
-        rd.data[i]=rd.data[i+1]=rd.data[i+2]=r; rd.data[i+3]=255;
-      }
+    for(let y=0;y<size;y++) for(let x=0;x<size;x++){
+      const i=(y*size+x)*4;
+      const wave=Math.sin(x*0.55+Math.sin(y*0.17)*2.2)*7+Math.sin(y*0.31+Math.cos(x*0.09)*1.7)*4;
+      const n=Math.max(0,Math.min(255,128+wave));
+      nd.data[i]=n; nd.data[i+1]=n; nd.data[i+2]=255; nd.data[i+3]=255;
+      const r=Math.max(92,Math.min(205,138+Math.sin(x*0.12)*18+Math.sin(y*0.07)*11));
+      rd.data[i]=rd.data[i+1]=rd.data[i+2]=r; rd.data[i+3]=255;
     }
     nx.putImageData(nd,0,0); rx.putImageData(rd,0,0);
     const normal=new THREE.CanvasTexture(nc), rough=new THREE.CanvasTexture(rc);
-    const maxAniso=renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
-    normal.wrapS=normal.wrapT=THREE.RepeatWrapping; normal.repeat.set(2,2); normal.anisotropy=Math.min(8,maxAniso||1); normal.needsUpdate=true;
-    rough.wrapS=rough.wrapT=THREE.RepeatWrapping; rough.repeat.set(2,2); rough.anisotropy=Math.min(8,maxAniso||1); rough.needsUpdate=true;
+    normal.wrapS=normal.wrapT=THREE.RepeatWrapping; normal.repeat.set(3,3); normal.needsUpdate=true;
+    rough.wrapS=rough.wrapT=THREE.RepeatWrapping; rough.repeat.set(3,3); rough.needsUpdate=true;
     return {normal,rough};
   }
   const labPbr=makeLabPbrMaps();
@@ -412,7 +394,6 @@ function init3DCore(){
     const m = new C({color:hex, metalness:metal, roughness:rough, normalMap:labPbr.normal, roughnessMap:labPbr.rough});
     if("clearcoat" in m){ m.clearcoat=clear; m.clearcoatRoughness=Math.min(0.34,rough+0.04); }
     if("reflectivity" in m) m.reflectivity=0.55;
-    if("envMapIntensity" in m) m.envMapIntensity=0.82+metal*0.42;
     return m;
   };
   window.emgAdvancedLabMaterial = makeAdvancedLabMaterial;

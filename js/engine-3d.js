@@ -210,7 +210,7 @@ function init3DCore(){
   );
   window.stableBackdrop3D.renderOrder = -20;
   scene.add(window.stableBackdrop3D);
-  apply3DThemeAndPostFX();
+  if(typeof apply3DThemeAndPostFX === "function") apply3DThemeAndPostFX();
 
   // Shared studio PMREM builder for initial setup and WebGL context restore.
   function buildStudioPMREM(targetRenderer){

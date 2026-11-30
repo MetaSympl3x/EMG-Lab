@@ -43,7 +43,7 @@ function init3DCore(){
     composer = new THREE.EffectComposer(renderer);
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.addPass(new THREE.RenderPass(scene, camera));
-    window.bloomPass3D = new THREE.UnrealBloomPass(new THREE.Vector2(800, 600), 0.24, 0.32, 0.48);
+    window.bloomPass3D = new THREE.UnrealBloomPass(new THREE.Vector2(800, 600), 0.34, 0.42, 0.52);
     composer.addPass(window.bloomPass3D);
     window.bloomPass3D.enabled = true;
     // Phase 3: optional screen-space gravitational lensing, isolated from the
@@ -81,25 +81,66 @@ function init3DCore(){
   }
   if(window.emgComposerHealthy && typeof THREE.ShaderPass === "function") {
     window.agxPass3D = new THREE.ShaderPass({
-      uniforms:{tDiffuse:{value:null},uExposure:{value:1.0},uEnabled:{value:0.0}},
+      uniforms:{
+        tDiffuse:{value:null},
+        uExposure:{value:1.08},
+        uEnabled:{value:1.0},
+        uResolution:{value:new THREE.Vector2(1280,800)},
+        uVignette:{value:0.24},
+        uChroma:{value:0.0014},
+        uSharpen:{value:0.22}
+      },
       vertexShader:`varying vec2 vUv; void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-      fragmentShader:`precision highp float; uniform sampler2D tDiffuse; uniform float uExposure,uEnabled; varying vec2 vUv;
+      fragmentShader:`precision highp float;
+        uniform sampler2D tDiffuse;
+        uniform float uExposure,uEnabled,uVignette,uChroma,uSharpen;
+        uniform vec2 uResolution;
+        varying vec2 vUv;
         vec3 agxApprox(vec3 c){
           c=max(c,vec3(0.0))*uExposure;
+          // AgX-inspired inset matrix softens saturated neon rolloff before sigmoid compression
+          mat3 inset=mat3(
+            0.842479,0.042328,0.042376,
+            0.078434,0.878469,0.078434,
+            0.079224,0.079166,0.879143
+          );
+          c=inset*c;
           vec3 a=c*(c+0.0245786)-0.000090537;
           vec3 b=c*(0.983729*c+0.4329510)+0.238081;
           vec3 mapped=clamp(a/max(b,vec3(1e-5)),0.0,1.0);
           float luma=dot(mapped,vec3(0.2126,0.7152,0.0722));
-          mapped=mix(vec3(luma),mapped,1.08);
+          mapped=mix(vec3(luma),mapped,1.12);
           return clamp(mapped,0.0,1.0);
         }
         void main(){
           vec4 q=texture2D(tDiffuse,vUv);
-          vec3 t=agxApprox(q.rgb);
+          if(uEnabled<0.5){ gl_FragColor=q; return; }
           vec2 d=vUv-0.5;
-          float vig=1.0-smoothstep(0.32,0.92,dot(d,d))*0.22;
-          vec3 outCol=mix(q.rgb,t*vig,uEnabled);
-          gl_FragColor=vec4(outCol,q.a);
+          float rad=length(d);
+          float disp=uChroma*smoothstep(0.18,0.85,rad);
+          vec2 dir=rad>1e-4 ? d/rad : vec2(0.0);
+          vec3 base=vec3(
+            texture2D(tDiffuse,clamp(vUv+dir*disp,0.001,0.999)).r,
+            q.g,
+            texture2D(tDiffuse,clamp(vUv-dir*disp,0.001,0.999)).b
+          );
+          if(uSharpen>0.001){
+            vec2 px=1.0/max(uResolution,vec2(1.0));
+            vec3 n0=texture2D(tDiffuse,vUv+vec2(px.x,0.0)).rgb;
+            vec3 n1=texture2D(tDiffuse,vUv-vec2(px.x,0.0)).rgb;
+            vec3 n2=texture2D(tDiffuse,vUv+vec2(0.0,px.y)).rgb;
+            vec3 n3=texture2D(tDiffuse,vUv-vec2(0.0,px.y)).rgb;
+            vec3 mn=min(base,min(min(n0,n1),min(n2,n3)));
+            vec3 mx=max(base,max(max(n0,n1),max(n2,n3)));
+            vec3 avg=0.25*(n0+n1+n2+n3);
+            vec3 sharp=clamp(base+(base-avg)*uSharpen*1.6,mn*0.92,mx*1.08);
+            base=mix(base,sharp,1.0-smoothstep(0.35,0.85,rad)*0.4);
+          }
+          vec3 t=agxApprox(base);
+          float vig=1.0-smoothstep(0.28,0.94,dot(d,d))*uVignette;
+          float dither=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-0.5)/255.0;
+          vec3 outCol=clamp(t*vig+dither,0.0,1.0);
+          gl_FragColor=vec4(mix(q.rgb,outCol,uEnabled),q.a);
         }`
     });
     if(window.bhLensingPass3D) window.bhLensingPass3D.renderToScreen=false;
@@ -137,14 +178,61 @@ function init3DCore(){
     blending: THREE.AdditiveBlending, depthWrite: false
   }));
   scene.add(window.starPoints3D);
-  // Opaque interior backdrop prevents transparent ray layers from exposing a flickering clear-color edge.
+  // Procedural atmospheric sky dome prevents transparent ray layers from exposing a flickering clear-color edge.
   window.stableBackdrop3D = new THREE.Mesh(
-    new THREE.SphereGeometry(58, 32, 20),
-    new THREE.MeshBasicMaterial({ color: 0x050812, side: THREE.BackSide, depthWrite: false })
+    new THREE.SphereGeometry(58, 36, 24),
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uLightTheme: { value: 0 } },
+      side: THREE.BackSide,
+      depthWrite: false,
+      vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `
+        precision highp float;
+        uniform float uTime, uLightTheme;
+        varying vec3 vDir;
+        void main(){
+          float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
+          float hor = exp(-pow((vDir.y + 0.06) * 3.8, 2.0));
+          float w1 = sin(vDir.x * 5.0 + vDir.z * 4.0 + uTime * 0.06) * cos(vDir.y * 6.0 - uTime * 0.04);
+          float w2 = sin(vDir.z * 9.0 - vDir.x * 7.0 + uTime * 0.09);
+          float nebula = clamp(0.5 + 0.35 * w1 + 0.15 * w2, 0.0, 1.0);
+          vec3 darkZenith = vec3(0.008, 0.014, 0.032);
+          vec3 darkHorizon = vec3(0.025, 0.068, 0.135);
+          vec3 darkNadir = vec3(0.006, 0.010, 0.022);
+          vec3 colDark = mix(darkNadir, darkZenith, smoothstep(0.18, 0.85, h));
+          colDark = mix(colDark, darkHorizon, hor * (0.62 + 0.38 * nebula));
+          colDark += vec3(0.024, 0.016, 0.055) * hor * nebula * 0.45;
+          vec3 colLight = mix(vec3(0.86, 0.90, 0.95), vec3(0.96, 0.98, 1.0), smoothstep(0.25, 0.85, h));
+          gl_FragColor = vec4(mix(colDark, colLight, uLightTheme), 1.0);
+        }
+      `
+    })
   );
   window.stableBackdrop3D.renderOrder = -20;
   scene.add(window.stableBackdrop3D);
   apply3DThemeAndPostFX();
+
+  // Shared studio PMREM builder for initial setup and WebGL context restore.
+  function buildStudioPMREM(targetRenderer){
+    if(typeof THREE.PMREMGenerator !== "function" || !targetRenderer) return;
+    if(scene.environment && typeof scene.environment.dispose === "function") scene.environment.dispose();
+    const pmrem = new THREE.PMREMGenerator(targetRenderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x050a14);
+    const overhead = new THREE.Mesh(new THREE.PlaneGeometry(14, 4), new THREE.MeshBasicMaterial({ color: 0x67e8f9, side: THREE.DoubleSide }));
+    overhead.position.set(0, 11, 0); overhead.rotation.x = Math.PI / 2; envScene.add(overhead);
+    const keyBox = new THREE.Mesh(new THREE.PlaneGeometry(8, 5), new THREE.MeshBasicMaterial({ color: 0xfff3dc, side: THREE.DoubleSide }));
+    keyBox.position.set(11, 8, 9); keyBox.lookAt(0, 0, 0); envScene.add(keyBox);
+    const rimBox = new THREE.Mesh(new THREE.PlaneGeometry(7, 4), new THREE.MeshBasicMaterial({ color: 0xffb45a, side: THREE.DoubleSide }));
+    rimBox.position.set(-11, 3, -9); rimBox.lookAt(0, 0, 0); envScene.add(rimBox);
+    const accent = new THREE.Mesh(new THREE.SphereGeometry(2.4, 16, 16), new THREE.MeshBasicMaterial({ color: 0xa78bfa }));
+    accent.position.set(0, 10, -12); envScene.add(accent);
+    const slateFloor = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), new THREE.MeshBasicMaterial({ color: 0x060b14, side: THREE.DoubleSide }));
+    slateFloor.position.set(0, -9, 0); slateFloor.rotation.x = -Math.PI / 2; envScene.add(slateFloor);
+    scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+    pmrem.dispose();
+    envScene.traverse(o => { if(o.geometry) o.geometry.dispose(); if(o.material) o.material.dispose(); });
+  }
 
   clipPlane3D = new THREE.Plane(new THREE.Vector3(0, -1, 0), 3.5);
   renderer.clippingPlanes = [clipPlane3D];
@@ -177,21 +265,7 @@ function init3DCore(){
     fp3InitGpuPde();
     // Rebuild the PMREM environment as well: the old WebGL texture is invalid
     // after context loss even though the scene/environment reference survives.
-    try { if(typeof THREE.PMREMGenerator === "function") {
-      if(scene.environment && typeof scene.environment.dispose === "function") scene.environment.dispose();
-      const pmremRestore = new THREE.PMREMGenerator(renderer);
-      const envRestore = new THREE.Scene();
-      envRestore.background = new THREE.Color(0x060b16);
-      const er1 = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
-      er1.position.set(12, 10, 10); envRestore.add(er1);
-      const er2 = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
-      er2.position.set(-12, -6, 8); envRestore.add(er2);
-      const er3 = new THREE.Mesh(new THREE.SphereGeometry(2.0, 16, 16), new THREE.MeshBasicMaterial({ color: 0xa78bfa }));
-      er3.position.set(0, 14, -10); envRestore.add(er3);
-      scene.environment = pmremRestore.fromScene(envRestore, 0.04).texture;
-      pmremRestore.dispose();
-      envRestore.traverse(o => { if(o.geometry) o.geometry.dispose(); if(o.material) o.material.dispose(); });
-    } } catch(err) { console.warn("PMREM restore skipped", err); }
+    try { buildStudioPMREM(renderer); } catch(err) { console.warn("PMREM restore skipped", err); }
     resize3D();
   });
   orbit = new THREE.OrbitControls(camera, renderer.domElement);
@@ -200,21 +274,7 @@ function init3DCore(){
   orbit.addEventListener("start", () => { camTrans = false; });
 
   // Optional studio PMREM: never allowed to abort core scene initialization.
-  try {
-    if(typeof THREE.PMREMGenerator === "function"){
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0x060b16);
-      const rim1 = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
-      rim1.position.set(12, 10, 10); envScene.add(rim1);
-      const rim2 = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
-      rim2.position.set(-12, -6, 8); envScene.add(rim2);
-      const rim3 = new THREE.Mesh(new THREE.SphereGeometry(2.0, 16, 16), new THREE.MeshBasicMaterial({ color: 0xa78bfa }));
-      rim3.position.set(0, 14, -10); envScene.add(rim3);
-      scene.environment = pmrem.fromScene(envScene, 0.04).texture;
-      pmrem.dispose();
-    }
-  } catch(err) { console.warn("Optional PMREM skipped", err); }
+  try { buildStudioPMREM(renderer); } catch(err) { console.warn("Optional PMREM skipped", err); }
   scene.add(new THREE.AmbientLight(0x122b4c, 1.55));
   const kl = new THREE.DirectionalLight(0xffffff, 1.15); kl.position.set(6, 12, 8); scene.add(kl);
   const fl = new THREE.DirectionalLight(0x38bdf8, 0.85); fl.position.set(-8, -4, -6); scene.add(fl);
@@ -235,22 +295,38 @@ function init3DCore(){
   window.studioTop3D.position.set(0, 8.0, 1.5);
   scene.add(window.studioTop3D);
 
-  // Visible studio fixtures: the actual lights illuminate the scene, while these
-  // emissive panels make the studio setup itself visible in the render.
-  const studioFixtureMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.88, side: THREE.DoubleSide, toneMapped: false });
-  const studioKeyPanel = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 1.35), studioFixtureMat.clone());
-  studioKeyPanel.material.color.setHex(0xfff4df);
-  studioKeyPanel.position.set(4.8, 6.2, 4.8);
+  // Recessed overhead softbox light fixtures positioned cleanly along the upper gantry
+  // ceiling so they illuminate reflections without clipping into the camera corners.
+  const mkSoftboxMat = (hex) => new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(hex) } },
+    transparent: true, side: THREE.DoubleSide, toneMapped: false,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      precision highp float;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main(){
+        vec2 p = abs(vUv - 0.5) * 2.0;
+        float box = max(p.x, p.y);
+        float inner = 1.0 - smoothstep(0.68, 0.90, box);
+        float rim = smoothstep(0.84, 0.92, box) * (1.0 - smoothstep(0.92, 0.99, box));
+        vec3 col = mix(vec3(0.04, 0.07, 0.12), uColor * (0.95 + 0.35 * inner), inner + 0.35 * rim);
+        float alpha = mix(0.85, 0.94, inner);
+        if(box > 0.995) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+  const studioKeyPanel = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 1.2), mkSoftboxMat(0xfff4df));
+  studioKeyPanel.position.set(3.8, 5.9, 3.8);
   studioKeyPanel.lookAt(0, 0, 0);
   scene.add(studioKeyPanel);
-  const studioFillPanel = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.1), studioFixtureMat.clone());
-  studioFillPanel.material.color.setHex(0xbdefff);
-  studioFillPanel.position.set(-5.5, 3.2, 2.8);
+  const studioFillPanel = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 1.05), mkSoftboxMat(0x93e2ff));
+  studioFillPanel.position.set(-4.4, 5.7, 2.2);
   studioFillPanel.lookAt(0, 0, 0);
   scene.add(studioFillPanel);
-  const studioRimPanel = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.0), studioFixtureMat.clone());
-  studioRimPanel.material.color.setHex(0xffc878);
-  studioRimPanel.position.set(2.8, 4.8, -6.2);
+  const studioRimPanel = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.0), mkSoftboxMat(0xffc878));
+  studioRimPanel.position.set(0.0, 5.8, -5.0);
   studioRimPanel.lookAt(0, 0, 0);
   scene.add(studioRimPanel);
   // The main circular reflection plate is the ONLY large horizontal surface.
@@ -294,22 +370,40 @@ function init3DCore(){
   // Procedural micro-surface maps keep the laboratory hardware detailed
   // without adding external assets or network dependencies.
   function makeLabPbrMaps(){
-    const size = 96;
+    const size = window.emgQualityTier === "low" ? 256 : 512;
     const mk = () => { const c=document.createElement("canvas"); c.width=c.height=size; return c; };
     const nc=mk(), rc=mk(), nx=nc.getContext("2d"), rx=rc.getContext("2d");
     const nd=nx.createImageData(size,size), rd=rx.createImageData(size,size);
-    for(let y=0;y<size;y++) for(let x=0;x<size;x++){
-      const i=(y*size+x)*4;
-      const wave=Math.sin(x*0.55+Math.sin(y*0.17)*2.2)*7+Math.sin(y*0.31+Math.cos(x*0.09)*1.7)*4;
-      const n=Math.max(0,Math.min(255,128+wave));
-      nd.data[i]=n; nd.data[i+1]=n; nd.data[i+2]=255; nd.data[i+3]=255;
-      const r=Math.max(92,Math.min(205,138+Math.sin(x*0.12)*18+Math.sin(y*0.07)*11));
-      rd.data[i]=rd.data[i+1]=rd.data[i+2]=r; rd.data[i+3]=255;
+    const rowSeed=new Float32Array(size);
+    let hSeed=0x517cc1b7;
+    for(let y=0;y<size;y++){
+      hSeed=(Math.imul(hSeed^(hSeed>>>15),0x85ebca6b)+0xc2b2ae35)|0;
+      rowSeed[y]=((hSeed>>>16)&255)/255.0;
+    }
+    const half=size>>1;
+    for(let y=0;y<size;y++){
+      const streak=(rowSeed[y]-0.5)*14.0;
+      const seamY=(y<2||Math.abs(y-half)<2)?1:0;
+      for(let x=0;x<size;x++){
+        const i=(y*size+x)*4;
+        const seamX=(x<2||Math.abs(x-half)<2)?1:0;
+        const fine=(Math.imul((x*73856093)^(y*19349663),0x27d4eb2d)>>>24)/255.0;
+        const micro=(fine-0.5)*6.0;
+        const bevelX=x<2?22:(Math.abs(x-half)<2?(x<half?-20:20):0);
+        const bevelY=y<2?22:(Math.abs(y-half)<2?(y<half?-20:20):0);
+        const nrmX=Math.max(0,Math.min(255,128+bevelX+micro*0.4));
+        const nrmY=Math.max(0,Math.min(255,128+bevelY+streak*0.35+micro*0.6));
+        nd.data[i]=nrmX; nd.data[i+1]=nrmY; nd.data[i+2]=255; nd.data[i+3]=255;
+        const roughBase=126+streak*1.4+micro*1.6+(seamX||seamY?38:0);
+        const r=Math.max(96,Math.min(200,roughBase));
+        rd.data[i]=rd.data[i+1]=rd.data[i+2]=r; rd.data[i+3]=255;
+      }
     }
     nx.putImageData(nd,0,0); rx.putImageData(rd,0,0);
     const normal=new THREE.CanvasTexture(nc), rough=new THREE.CanvasTexture(rc);
-    normal.wrapS=normal.wrapT=THREE.RepeatWrapping; normal.repeat.set(3,3); normal.needsUpdate=true;
-    rough.wrapS=rough.wrapT=THREE.RepeatWrapping; rough.repeat.set(3,3); rough.needsUpdate=true;
+    const maxAniso=renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
+    normal.wrapS=normal.wrapT=THREE.RepeatWrapping; normal.repeat.set(2,2); normal.anisotropy=Math.min(8,maxAniso||1); normal.needsUpdate=true;
+    rough.wrapS=rough.wrapT=THREE.RepeatWrapping; rough.repeat.set(2,2); rough.anisotropy=Math.min(8,maxAniso||1); rough.needsUpdate=true;
     return {normal,rough};
   }
   const labPbr=makeLabPbrMaps();
@@ -374,13 +468,16 @@ function init3DCore(){
   }
 
   // Floating holographic calibration rings around the experiment.
+  window.labHoloRings3D = [];
   [2.15,2.55,2.95].forEach((r,i)=>{
-    const holo = new THREE.Mesh(new THREE.TorusGeometry(r,0.012,5,72), labGlowMat.clone());
+    const mat = i === 1 ? labWarmMat.clone() : labGlowMat.clone();
+    const holo = new THREE.Mesh(new THREE.TorusGeometry(r,0.014,6,84), mat);
     holo.rotation.x = Math.PI/2;
     holo.position.y = -0.25 + i*0.18;
-    holo.material.opacity = 0.28;
+    holo.material.opacity = 0.30;
     holo.renderOrder = 9;
     window.labEnvironmentRoot.add(holo);
+    window.labHoloRings3D.push(holo);
   });
 
   // Back-wall lab panels: dark structural slabs plus thin luminous seams.
@@ -659,20 +756,66 @@ window.alignLabBaseToSimulation = function(){
   // The simulation groups now exist, so perform the initial true auto-snap.
   if(window.alignLabBaseToSimulation) window.alignLabBaseToSimulation();
 
-  // Soliton Shells & Knot (d, c)
+  // Soliton Shells & Knot (d, c) — Holographic Fresnel Shells + K3 Plasma Halos
+  const shellCols = [0xf43f5e, 0x38bdf8, 0xfbbf24, 0xa78bfa];
+  const shellOps = [0.42, 0.28, 0.20, 0.14];
   zoneSpheres = [0.82, 1.65, 2.45, 3.25].map((r, i) => {
-    const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, i + 1), new THREE.MeshPhongMaterial({
-      color: [0xf43f5e, 0x38bdf8, 0xfbbf24, 0xa78bfa][i], wireframe: true, transparent: true, opacity: [0.42, 0.28, 0.20, 0.14][i], depthWrite: false
-    }));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(shellCols[i]) },
+        uOpacity: { value: shellOps[i] },
+        uTime: { value: 0 },
+        uZone: { value: i + 1 }
+      },
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      vertexShader: `
+        varying vec3 vNormalV;
+        varying vec3 vViewDir;
+        varying vec3 vLocalPos;
+        void main(){
+          vLocalPos = position;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vNormalV = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform vec3 uColor;
+        uniform float uOpacity, uTime, uZone;
+        varying vec3 vNormalV, vViewDir, vLocalPos;
+        void main(){
+          float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+          float fres = pow(1.0 - ndv, 2.0);
+          vec3 nPos = normalize(vLocalPos + vec3(1e-5));
+          float lat = smoothstep(0.035, 0.0, abs(fract(nPos.y * (3.0 + uZone) + 0.5) - 0.5));
+          float lon = smoothstep(0.035, 0.0, abs(fract(atan(nPos.z, nPos.x) * 4.0 / 3.14159265 + uTime * 0.08 * (mod(uZone, 2.0) * 2.0 - 1.0)) - 0.5));
+          float grid = max(lat, lon) * 0.42;
+          float pulse = 0.88 + 0.12 * sin(uTime * 1.6 + uZone * 1.3);
+          vec3 col = mix(uColor, vec3(1.0), 0.28 * fres) * (0.65 + 0.85 * fres + grid) * pulse;
+          float a = clamp(uOpacity * (0.28 + 1.15 * fres + grid * 0.65), 0.0, 0.95);
+          gl_FragColor = vec4(col, a);
+        }
+      `
+    });
+    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 36, 24), mat);
     gCorpuscle.add(m); return m;
   });
   rebuildKnot3D(1, 3);
 
   quarkGrp = new THREE.Group(); gCorpuscle.add(quarkGrp);
+  const quarkRgb = ["244,63,94", "74,222,128", "56,189,248"];
   fluxCyls = [0xf43f5e, 0x4ade80, 0x38bdf8].map((col, q) => {
-    const a = (q / 3) * TWO_PI_JS, qM = new THREE.Mesh(new THREE.SphereGeometry(0.15, 18, 18), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.1 }));
-    qM.position.set(0.48 * Math.cos(a), 0, 0.48 * Math.sin(a)); quarkGrp.add(qM);
-    const tM = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.48, 8), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.6 }));
+    const a = (q / 3) * TWO_PI_JS, qM = new THREE.Mesh(new THREE.SphereGeometry(0.15, 18, 18), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.25, roughness: 0.2, metalness: 0.3 }));
+    qM.position.set(0.48 * Math.cos(a), 0, 0.48 * Math.sin(a));
+    if(typeof mkGlowTex === "function"){
+      const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: mkGlowTex(quarkRgb[q]), transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false }));
+      halo.scale.set(0.72, 0.72, 0.72);
+      qM.add(halo);
+    }
+    quarkGrp.add(qM);
+    const tM = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.48, 8), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.75 }));
     quarkGrp.add(tM); return { tM, qM };
   });
 
@@ -711,7 +854,9 @@ window.alignLabBaseToSimulation = function(){
     vertexShader: `
       uniform float uTime, uKWave, uAmp, uEnvW, uBoost, uIsMag;
       varying float vWave;
+      varying vec2 vUv;
       void main(){
+        vUv = uv;
         vec3 pos = position;
         float topMask = uIsMag < 0.5 ? step(0.0, pos.y) : step(0.0, pos.z);
         float fd = exp(-0.08 * uKWave * uKWave) * uBoost;
@@ -725,8 +870,14 @@ window.alignLabBaseToSimulation = function(){
     fragmentShader: `
       uniform vec3 uColor;
       varying float vWave;
+      varying vec2 vUv;
       void main(){
-        gl_FragColor = vec4(uColor * (0.78 + 0.48 * vWave), 0.84);
+        float crest = smoothstep(0.35, 1.05, vWave);
+        float grid = smoothstep(0.05, 0.0, abs(fract(vUv.x * 28.0) - 0.5)) * 0.22;
+        float endFade = smoothstep(0.0, 0.08, vUv.x) * (1.0 - smoothstep(0.92, 1.0, vUv.x));
+        vec3 col = mix(uColor * (0.76 + 0.52 * vWave), vec3(1.0), crest * 0.42) + uColor * grid;
+        float a = clamp((0.56 + 0.36 * vWave + grid * 0.5) * endFade, 0.0, 0.94);
+        gl_FragColor = vec4(col, a);
       }
     `
   });
@@ -789,7 +940,7 @@ window.alignLabBaseToSimulation = function(){
   };
   const bhRayMat = new THREE.ShaderMaterial({
     uniforms: window.bhRayUniforms,
-    transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.NormalBlending,
+    transparent: true, depthWrite: false, depthTest: false, side: THREE.FrontSide, blending: THREE.NormalBlending,
     vertexShader: `
       varying vec3 vWorldPos;
       void main(){
@@ -817,12 +968,24 @@ window.alignLabBaseToSimulation = function(){
         return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
       }
 
+      float diskFbm(vec2 p){
+        float v = 0.0, a = 0.52;
+        mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+        for(int k = 0; k < 4; k++){
+          v += a * diskNoise(p);
+          p = rot * p * 2.07 + vec2(17.1, 31.4);
+          a *= 0.5;
+        }
+        return v;
+      }
+
       void main(){
         vec3 ro = cameraPosition;
         vec3 rd = normalize(vWorldPos - cameraPosition);
 
+        float rBound = 6.55;
         float bdot = dot(ro, rd);
-        float cval = dot(ro, ro) - 6.75 * 6.75;
+        float cval = dot(ro, ro) - rBound * rBound;
         float disc = bdot * bdot - cval;
         if(disc < 0.0) discard;
         float tEntry = max(0.0, -bdot - sqrt(disc));
@@ -840,7 +1003,7 @@ window.alignLabBaseToSimulation = function(){
         float l3 = max(0.001, uLCore * uLCore * uLCore);
         float rHorizon = 0.92;
 
-        for(int i = 0; i < 84; i++){
+        for(int i = 0; i < 128; i++){
           vec3 prevPos = pos;
           float r = length(pos);
           minR = min(minR, r);
@@ -848,12 +1011,12 @@ window.alignLabBaseToSimulation = function(){
             captured = true;
             break;
           }
-          if(r > 7.3 && i > 6) break;
+          if(r > 6.95 && i > 6) break;
 
           float r3l3 = max(0.004, r * r * r + l3);
-          float denom = r3l3 * sqrt(r3l3) * (r3l3 / (r3l3));
-          vec3 acc = -1.5 * h2 * r / max(0.02, r3l3 * sqrt(r * r + uLCore * uLCore)) * pos;
-          float stepDt = clamp(0.06 * r, 0.036, 0.115);
+          float r2l2 = max(0.02, r * r + uLCore * uLCore);
+          vec3 acc = -1.5 * rHorizon * h2 / (r3l3 * r2l2) * pos;
+          float stepDt = clamp(0.058 * r, 0.032, 0.125);
           vel = normalize(vel + acc * stepDt);
           pos += vel * stepDt;
 
@@ -861,39 +1024,40 @@ window.alignLabBaseToSimulation = function(){
             float frac = abs(prevPos.y) / (abs(prevPos.y) + abs(pos.y));
             vec3 hit = mix(prevPos, pos, frac);
             float rh = length(hit.xz);
-            if(rh > 1.42 && rh < 4.85){
+            if(rh > 1.34 && rh < 4.55){
               float ang = atan(hit.z, hit.x);
-              float kepler = 1.45 / pow(rh, 1.35);
-              float spiral = ang + rh * 2.15 - uTime * (1.2 + kepler * uSpin);
-              float n1 = diskNoise(vec2(rh * 3.2, spiral * 1.4));
-              float n2 = diskNoise(vec2(rh * 7.5 - uTime * 0.6, spiral * 3.1));
-              float rings = 0.55 + 0.45 * sin(rh * 11.0 - uTime * 2.4 + n1 * 3.0);
-              float radialFade = smoothstep(1.42, 1.80, rh) * (1.0 - smoothstep(3.5, 4.85, rh));
-              float dens = radialFade * (0.50 + 0.55 * n1 * 0.7 + 0.35 * n2) * rings;
+              float kepler = 1.55 / pow(rh, 1.35);
+              float spiral = ang + rh * 2.45 - uTime * (1.2 + kepler * uSpin);
+              float f1 = diskFbm(vec2(rh * 3.1, spiral * 1.45));
+              float f2 = diskFbm(vec2(rh * 6.8 - uTime * 0.55, spiral * 2.8));
+              float rings = 0.55 + 0.45 * sin(rh * 9.0 - uTime * 2.2 + f1 * 3.0);
+              float radialFade = smoothstep(1.34, 1.72, rh) * (1.0 - smoothstep(3.15, 4.55, rh));
+              float dens = radialFade * (0.42 + 0.65 * f1 + 0.35 * f2) * rings;
 
               vec3 vTan = normalize(vec3(-hit.z, 0.0, hit.x));
-              float doppler = clamp(1.0 + 0.58 * dot(vTan, -rd) / sqrt(rh * 0.65), 0.38, 1.95);
-              float temp = clamp((4.85 - rh) / 3.4, 0.0, 1.0);
-              vec3 hotCol = mix(vec3(0.98, 0.30, 0.08), vec3(1.0, 0.78, 0.34), temp);
-              hotCol = mix(hotCol, vec3(0.75, 0.92, 1.0), smoothstep(1.25, 1.85, doppler) * 0.65);
+              float doppler = clamp(1.0 + 0.64 * dot(vTan, -rd) / sqrt(rh * 0.62), 0.35, 2.15);
+              float temp = clamp((4.55 - rh) / 3.20, 0.0, 1.0);
+              vec3 outerEmber = vec3(0.68, 0.12, 0.04);
+              vec3 midGold = vec3(1.00, 0.64, 0.18);
+              vec3 innerWhite = vec3(1.00, 0.94, 0.80);
+              vec3 hotCol = mix(outerEmber, midGold, smoothstep(0.0, 0.58, temp));
+              hotCol = mix(hotCol, innerWhite, smoothstep(0.55, 1.0, temp));
+              hotCol = mix(hotCol, vec3(0.68, 0.90, 1.0), smoothstep(1.22, 1.95, doppler) * 0.72);
 
-              float emit = dens * doppler * (1.25 + 0.45 * uBoost);
-              diskAccum += (1.0 - alphaAccum) * hotCol * emit * 1.25;
-              alphaAccum = clamp(alphaAccum + dens * 0.85, 0.0, 0.98);
+              float emit = dens * pow(doppler, 1.15) * (1.30 + 0.48 * uBoost);
+              diskAccum += (1.0 - alphaAccum) * hotCol * emit * 1.32;
+              alphaAccum = clamp(alphaAccum + dens * 0.88, 0.0, 0.98);
             }
           }
         }
 
-        float photonGlow = exp(-pow((minR - 1.45) / 0.22, 2.0)) * (captured ? 0.65 : 1.0);
-        vec3 ringCol = vec3(1.0, 0.82, 0.38) * photonGlow * 1.2;
+        float photonSharp = exp(-pow((minR - 1.38) / 0.075, 2.0)) * (captured ? 0.45 : 1.50);
+        float photonGlow = exp(-pow((minR - 1.42) / 0.24, 2.0)) * (captured ? 0.35 : 0.55);
+        vec3 ringCol = vec3(1.0, 0.88, 0.52) * photonSharp + vec3(1.0, 0.68, 0.24) * photonGlow;
 
-        vec2 starUv = vec2(atan(vel.z, vel.x) * 9.0, asin(clamp(vel.y, -1.0, 1.0)) * 9.0);
-        float st = pow(hash21(floor(starUv * 12.0)), 22.0) * (captured ? 0.0 : 1.4);
-        vec3 starCol = vec3(0.75, 0.88, 1.0) * st;
-
-        vec3 finalCol = diskAccum + ringCol + (1.0 - alphaAccum) * starCol;
-        float finalAlpha = captured ? max(0.94, alphaAccum) : clamp(alphaAccum + photonGlow * 0.82 + st, 0.0, 0.95);
-        if(finalAlpha < 0.012) discard;
+        vec3 finalCol = diskAccum + ringCol;
+        float finalAlpha = captured ? 0.96 : clamp(alphaAccum + (photonSharp + photonGlow) * 0.65, 0.0, 0.96);
+        if(finalAlpha < 0.018) discard;
         gl_FragColor = vec4(finalCol, finalAlpha);
       }
     `
@@ -963,7 +1127,9 @@ window.alignLabBaseToSimulation = function(){
     uReflMatrix: { value: new THREE.Matrix4() },
     uTint: { value: new THREE.Color(0xcbd5e1) },
     uOpacity: { value: 0.46 },
-    uRadius: { value: 5.6 }
+    uRadius: { value: 5.6 },
+    uTime: { value: 0 },
+    uTexel: { value: 1.0 / reflRes }
   };
 
   window.bhReflectionPlane = new THREE.Mesh(
@@ -996,6 +1162,8 @@ window.alignLabBaseToSimulation = function(){
         uniform vec3 uTint;
         uniform float uOpacity;
         uniform float uRadius;
+        uniform float uTime;
+        uniform float uTexel;
         varying vec4 vReflClip;
         varying vec2 vLocalPos;
         varying vec3 vWorldPos;
@@ -1004,12 +1172,23 @@ window.alignLabBaseToSimulation = function(){
           if(uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
           float r = length(vLocalPos) / uRadius;
           float edgeFade = 1.0 - smoothstep(0.68, 1.0, r);
-          vec3 viewDir=normalize(cameraPosition-vWorldPos);
-          float fresnel=pow(1.0-max(0.0,abs(dot(viewDir,vec3(0.0,1.0,0.0)))),3.0);
-          float roughFade=mix(1.0,0.72,smoothstep(0.0,1.0,r));
-          vec4 refl = texture2D(tDiffuse, uv);
-          float alpha=uOpacity*edgeFade*(0.82+0.42*fresnel)*roughFade;
-          gl_FragColor = vec4(refl.rgb * uTint * (0.90+0.16*fresnel), alpha);
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(0.0, abs(dot(viewDir, vec3(0.0, 1.0, 0.0)))), 3.0);
+          float roughFade = mix(1.0, 0.72, smoothstep(0.0, 1.0, r));
+          float spread = uTexel * (0.6 + 2.8 * r * r);
+          vec4 refl = texture2D(tDiffuse, uv) * 0.44
+                    + texture2D(tDiffuse, clamp(uv + vec2(spread, 0.0), 0.001, 0.999)) * 0.14
+                    + texture2D(tDiffuse, clamp(uv - vec2(spread, 0.0), 0.001, 0.999)) * 0.14
+                    + texture2D(tDiffuse, clamp(uv + vec2(0.0, spread), 0.001, 0.999)) * 0.14
+                    + texture2D(tDiffuse, clamp(uv - vec2(0.0, spread), 0.001, 0.999)) * 0.14;
+          float ringTick = smoothstep(0.014, 0.0, abs(fract(r * 5.0) - 0.5)) * (1.0 - smoothstep(0.82, 0.98, r));
+          float ang = atan(vLocalPos.y, vLocalPos.x);
+          float spoke = smoothstep(0.032, 0.0, abs(fract(ang * 12.0 / 6.2831853) - 0.5)) * smoothstep(0.18, 0.28, r) * (1.0 - smoothstep(0.86, 0.98, r));
+          float pulse = pow(max(0.0, sin(r * 16.0 - uTime * 1.4)), 6.0) * 0.065 * (1.0 - r);
+          vec3 reticleCol = vec3(0.22, 0.74, 0.97) * (ringTick * 0.14 + spoke * 0.09 + pulse);
+          float alpha = uOpacity * edgeFade * (0.82 + 0.42 * fresnel) * roughFade;
+          vec3 col = refl.rgb * uTint * (0.90 + 0.16 * fresnel) + reticleCol * edgeFade;
+          gl_FragColor = vec4(col, clamp(alpha + (ringTick + spoke) * 0.06 * edgeFade, 0.0, 0.92));
         }
       `
     })
@@ -1229,9 +1408,18 @@ window.alignLabBaseToSimulation = function(){
 
   // 3D PEPS/MERA (g)
   const tetV = [new THREE.Vector3(0, 1.55, 0), new THREE.Vector3(-1.45, -0.85, 1.15), new THREE.Vector3(1.45, -0.85, 1.15), new THREE.Vector3(0, -0.85, -1.55)];
-  pepsNodes = tetV.map((v, i) => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.24, 22, 22), new THREE.MeshStandardMaterial({ color: i === 0 ? 0xfbbf24 : 0x2dd4bf, emissive: i === 0 ? 0xd97706 : 0x0d9488, emissiveIntensity: 1.1 })); m.position.copy(v); gPEPS.add(m); return m; });
+  const PepsNodeMat = (typeof THREE.MeshPhysicalMaterial === "function") ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+  pepsNodes = tetV.map((v, i) => {
+    const col = i === 0 ? 0xfbbf24 : 0x2dd4bf, em = i === 0 ? 0xd97706 : 0x0d9488;
+    const mat = new PepsNodeMat({ color: col, emissive: em, emissiveIntensity: 1.25, metalness: 0.35, roughness: 0.18 });
+    if("clearcoat" in mat){ mat.clearcoat = 0.9; mat.clearcoatRoughness = 0.12; }
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.24, 24, 24), mat);
+    m.position.copy(v); gPEPS.add(m); return m;
+  });
   pepsEdges = [[0,1],[0,2],[0,3],[1,2],[1,3],[2,3]].map(([u, v], idx) => {
-    const p1 = tetV[u], p2 = tetV[v], c = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, p1.distanceTo(p2), 10), new THREE.MeshBasicMaterial({ color: idx < 3 ? 0xf43f5e : 0x38bdf8 }));
+    const p1 = tetV[u], p2 = tetV[v], col = idx < 3 ? 0xf43f5e : 0x38bdf8;
+    const mat = new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.85, roughness: 0.25, metalness: 0.5 });
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, p1.distanceTo(p2), 12), mat);
     c.position.copy(p1).add(p2).multiplyScalar(0.5); c.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p2.clone().sub(p1).normalize()); gPEPS.add(c); return c;
   });
   meraRings = [1.95, 2.75, 3.45].map((r, i) => { const m = new THREE.Mesh(new THREE.TorusGeometry(r, 0.025, 10, 64), new THREE.MeshBasicMaterial({ color: i === 1 ? 0xf43f5e : 0x38bdf8, transparent: true, opacity: 0.45 })); m.rotation.x = Math.PI / 2; gPEPS.add(m); return m; });
@@ -1456,9 +1644,50 @@ function init3D(){
 
 function rebuildKnot3D(P = 1, Q = 3){
   if(!inited3D) return;
-  if(knotMesh){ gCorpuscle.remove(knotMesh); knotMesh.geometry.dispose(); }
+  if(knotMesh){ gCorpuscle.remove(knotMesh); knotMesh.geometry.dispose(); knotMesh.material?.dispose?.(); }
   const pts = []; for(let i = 0; i <= 300; i++){ const t = (i / 300) * TWO_PI_JS; pts.push(new THREE.Vector3((1.42 + 0.36 * Math.cos(Q * t)) * Math.cos(P * t), 0.36 * Math.sin(Q * t), (1.42 + 0.36 * Math.cos(Q * t)) * Math.sin(P * t))); }
-  knotMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 160, 0.06, 12, true), new THREE.MeshStandardMaterial({ color: 0x2dd4bf, emissive: 0x0d9488, emissiveIntensity: 0.78, roughness: 0.2, metalness: 0.45, transparent: true, opacity: 0.92 }));
+  const knotMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColorA: { value: new THREE.Color(0x2dd4bf) },
+      uColorB: { value: new THREE.Color(0x38bdf8) }
+    },
+    transparent: true,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main(){
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormalV = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      uniform float uTime;
+      uniform vec3 uColorA, uColorB;
+      varying vec2 vUv;
+      varying vec3 vNormalV, vViewDir;
+      void main(){
+        vec3 N = normalize(vNormalV);
+        vec3 V = normalize(vViewDir);
+        float ndv = abs(dot(N, V));
+        float fres = pow(1.0 - ndv, 2.0);
+        vec3 L = normalize(vec3(0.5, 0.8, 0.6));
+        float diff = 0.45 + 0.55 * max(0.0, dot(N, L));
+        float spec = pow(max(0.0, dot(N, normalize(L + V))), 28.0);
+        float pulse = pow(0.5 + 0.5 * sin(vUv.x * 37.69911 - uTime * 3.8), 6.0);
+        float band = 0.5 + 0.5 * sin(vUv.x * 12.56637 + uTime * 1.1);
+        vec3 base = mix(uColorA, uColorB, band);
+        vec3 col = base * diff + base * fres * 0.75 + vec3(1.0) * (spec * 0.65 + pulse * 0.55);
+        gl_FragColor = vec4(col, 0.94);
+      }
+    `
+  });
+  knotMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 240, 0.062, 18, true), knotMat);
   knotMesh.visible = vis3D.knot; gCorpuscle.add(knotMesh);
 }
 

@@ -184,7 +184,7 @@ function toggleFp3Phase3(kind){
   else return;
   updateFp3Phase3Graphics();
   const label=kind==="ribbons"?"Energy Ribbons":"BH Lensing";
-  toast(label+": "+(kind==="ribbons"?phase3EnergyRibbons:phase3BHLensing?"On":"Off"));
+  toast(label+": "+((kind==="ribbons"?phase3EnergyRibbons:phase3BHLensing)?"On":"Off"));
 }
 function updateFp3Phase3Graphics(){
   if($('btnFp3Ribbons')){ $('btnFp3Ribbons').textContent=phase3EnergyRibbons?"Energy Ribbons: On":"Energy Ribbons: Off"; $('btnFp3Ribbons').classList.toggle('active-toggle',phase3EnergyRibbons); }
@@ -1024,7 +1024,7 @@ function initFieldParticle3D(){
   const geo=new THREE.BufferGeometry(); geo.setAttribute("position",new THREE.BufferAttribute(pos,3)); fp3FieldColors=new THREE.BufferAttribute(col,3); geo.setAttribute("color",fp3FieldColors);
   const fieldPtsMat = new THREE.ShaderMaterial({
     uniforms: fp3ShaderUniforms,
-    transparent: true, depthWrite: false,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: `
       attribute vec3 color;
       varying vec3 vColor;
@@ -1035,7 +1035,7 @@ function initFieldParticle3D(){
         vLocalY = position.y;
         vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
         vDepth = -mvPos.z;
-        gl_PointSize = clamp(24.0 / max(1.0, -mvPos.z), 2.0, 9.0);
+        gl_PointSize = clamp(26.0 / max(1.0, -mvPos.z), 2.0, 9.5);
         gl_Position = projectionMatrix * mvPos;
       }
     `,
@@ -1049,9 +1049,10 @@ function initFieldParticle3D(){
         vec2 uv = gl_PointCoord - vec2(0.5);
         float d = length(uv);
         if(d > 0.5) discard;
-        float core = exp(-d * d * 14.0);
-        float alpha = (0.14 + 0.34 * core) * smoothstep(18.0, 2.5, vDepth);
-        gl_FragColor = vec4(vColor * (0.85 + 0.55 * core), alpha);
+        float core = exp(-d * d * 16.0);
+        float halo = 0.22 * exp(-d * d * 5.0);
+        float alpha = (0.10 + 0.36 * core + halo) * smoothstep(18.0, 2.5, vDepth);
+        gl_FragColor = vec4(vColor * (0.88 + 0.62 * core), alpha);
       }
     `
   });
@@ -1059,9 +1060,22 @@ function initFieldParticle3D(){
   gFieldParticle.add(fp3FieldPts);
   fp3FieldValues=new Float32Array(n);
 
+  // Allocate Transfer Function & Pre-Integration LUTs before slice & volume shaders
+  window.fp3TfData = new Uint8Array(256 * 4);
+  window.fp3TfTex = new THREE.DataTexture(window.fp3TfData, 256, 1, THREE.RGBAFormat);
+  window.fp3TfTex.minFilter = THREE.LinearFilter; window.fp3TfTex.magFilter = THREE.LinearFilter;
+  window.fp3TfTex.wrapS = THREE.ClampToEdgeWrapping; window.fp3TfTex.wrapT = THREE.ClampToEdgeWrapping;
+  window.fp3TfTex.generateMipmaps = false;
+  window.fp3PreintData = new Uint8Array(256 * 256 * 4);
+  window.fp3PreintTex = new THREE.DataTexture(window.fp3PreintData, 256, 256, THREE.RGBAFormat);
+  window.fp3PreintTex.minFilter = THREE.LinearFilter; window.fp3PreintTex.magFilter = THREE.LinearFilter;
+  window.fp3PreintTex.wrapS = THREE.ClampToEdgeWrapping; window.fp3PreintTex.wrapT = THREE.ClampToEdgeWrapping;
+  window.fp3PreintTex.generateMipmaps = false;
+  setTimeout(()=>{ if(window.fp3TfTex && typeof rebuildTransferFunctionLut === "function") rebuildTransferFunctionLut(); },0);
+
   // Toggleable GPU Mid-Plane Potential Slice Shader (samples 64x64 RGBA32F FBO directly)
   window.fp3SliceUniforms = {
-    uPdeTex: { value: null }, uHasGpu: { value: 0.0 }, uSliceY: { value: 0.0 },
+    uPdeTex: { value: null }, uTfLut: { value: window.fp3TfTex }, uHasGpu: { value: 0.0 }, uSliceY: { value: 0.0 },
     uTime: { value: 0.0 }, uFieldStr: { value: 1.0 }, uPreset: { value: 0 },
     uShockAmp: { value: 0.0 }, uShockR: { value: 0.0 }
   };
@@ -1080,12 +1094,27 @@ function initFieldParticle3D(){
         }
       `,
       fragmentShader: `
+        precision highp float;
         uniform sampler2D uPdeTex;
+        uniform sampler2D uTfLut;
         uniform float uHasGpu, uSliceY, uTime, uFieldStr, uShockAmp, uShockR;
         uniform int uPreset;
         varying vec2 vUv;
         varying vec3 vLocal;
 
+        vec4 bsplineW(float f){
+          float f2=f*f,f3=f2*f;
+          return vec4((1.0-3.0*f+3.0*f2-f3)/6.0,(4.0-6.0*f2+3.0*f3)/6.0,(1.0+3.0*f+3.0*f2-3.0*f3)/6.0,f3/6.0);
+        }
+        float sampleSliceCubic(float gx,float gy,float zIdx){
+          vec2 tile=vec2(mod(zIdx,4.0),floor(zIdx/4.0))*16.0, p=vec2(gx,gy), i=floor(p), f=p-i;
+          vec4 wx=bsplineW(f.x), wy=bsplineW(f.y); float g0x=wx.x+wx.y,g1x=wx.z+wx.w,g0y=wy.x+wy.y,g1y=wy.z+wy.w;
+          float h0x=clamp(i.x-0.5+wx.y/max(1e-5,g0x),0.5,15.5), h1x=clamp(i.x+1.5+wx.w/max(1e-5,g1x),0.5,15.5);
+          float h0y=clamp(i.y-0.5+wy.y/max(1e-5,g0y),0.5,15.5), h1y=clamp(i.y+1.5+wy.w/max(1e-5,g1y),0.5,15.5);
+          float s00=texture2D(uPdeTex,(tile+vec2(h0x,h0y))/64.0).r,s10=texture2D(uPdeTex,(tile+vec2(h1x,h0y))/64.0).r;
+          float s01=texture2D(uPdeTex,(tile+vec2(h0x,h1y))/64.0).r,s11=texture2D(uPdeTex,(tile+vec2(h1x,h1y))/64.0).r;
+          return mix(mix(s00,s10,g1x),mix(s01,s11,g1x),g1y);
+        }
         float sampleFbo3D(float x, float y, float z){
           if(uHasGpu < 0.5) return 0.0;
           float gx = clamp((x + 3.0) * 15.0 / 6.0, 0.0, 14.999);
@@ -1094,14 +1123,8 @@ function initFieldParticle3D(){
           float z0=floor(gz),z1=min(15.0,z0+1.0),fz=gz-z0;
           return mix(sampleSliceCubic(gx,gy,z0),sampleSliceCubic(gx,gy,z1),fz);
         }
-
-        vec3 hsl2rgb(vec3 c){
-          vec3 rgb = clamp(abs(mod(c.x * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
-          return c.z + c.y * (rgb - 0.5) * (1.0 - abs(2.0 * c.z - 1.0));
-        }
-
-        void main(){
-          float x = vLocal.x, y = uSliceY, z = -vLocal.y;
+        float evalPhi(vec3 p){
+          float x = p.x, y = p.y, z = p.z;
           float r2 = x*x + y*y + z*z, r = sqrt(r2) + 1e-6;
           float proca = exp(-r / 1.45) * cos(2.4 * r - uTime);
           float base = (uPreset == 0)
@@ -1110,16 +1133,37 @@ function initFieldParticle3D(){
             ? (-1.25*exp(-((x+1.45)*(x+1.45)+y*y+z*z)/1.25) - 1.25*exp(-((x-1.45)*(x-1.45)+y*y+z*z)/1.25) + 0.20*cos(1.6*y - uTime*0.7)*exp(-r2/5.5) + 0.16*proca)
             : (-0.90/(1.0 + 0.50*r2) + 0.45*sin(2.0*atan(z, x) + 1.15*y - uTime*1.05)*exp(-r2/7.2) + 0.22*proca);
           float shock = uShockAmp > 1e-4 ? uShockAmp * exp(-pow(r - uShockR, 2.0) / 0.25) : 0.0;
-          float phi = uFieldStr * base + shock + sampleFbo3D(x, y, z);
+          return uFieldStr * base + shock + sampleFbo3D(x, y, z);
+        }
+
+        vec3 hsl2rgb(vec3 c){
+          vec3 rgb = clamp(abs(mod(c.x * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+          return c.z + c.y * (rgb - 0.5) * (1.0 - abs(2.0 * c.z - 1.0));
+        }
+
+        void main(){
+          vec3 p = vec3(vLocal.x, uSliceY, -vLocal.y);
+          float phi = evalPhi(p);
           float q=clamp(0.5+0.45*tanh(phi),0.0,1.0);
           vec4 tf=texture2D(uTfLut,vec2(q,0.5));
-          vec3 grad=vec3(evalPhi(vLocal+vec3(0.08,0.0,0.0))-phi,evalPhi(vLocal+vec3(0.0,0.08,0.0))-phi,evalPhi(vLocal+vec3(0.0,0.0,0.08))-phi);
+          vec3 grad=vec3(
+            evalPhi(p+vec3(0.08,0.0,0.0))-phi,
+            evalPhi(p+vec3(0.0,0.08,0.0))-phi,
+            evalPhi(p+vec3(0.0,0.0,0.08))-phi
+          );
           vec3 nrm=normalize(grad+vec3(1e-5));
           float ndl=0.55+0.45*max(0.0,dot(nrm,normalize(vec3(0.5,0.8,0.4))));
-          float iso=smoothstep(0.055,0.0,abs(fract(phi*2.5+0.5)-0.5));
-          vec3 col=hsl2rgb(vec3(0.56-0.50*q,0.85,0.46+0.12*q))*ndl;
+          float majorIso=smoothstep(0.055,0.0,abs(fract(phi*2.5+0.5)-0.5));
+          float minorIso=smoothstep(0.045,0.0,abs(fract(phi*7.5+0.5)-0.5))*0.35;
+          float iso=clamp(majorIso+minorIso,0.0,1.0);
+          vec2 edgeD=abs(vUv-0.5)*2.0;
+          float border=smoothstep(0.96,0.992,max(edgeD.x,edgeD.y));
+          vec3 col=hsl2rgb(vec3(0.56-0.50*q,0.86,0.46+0.14*q))*ndl;
           col=(col*(2.51*col+0.03))/(col*(2.43*col+0.59)+0.14);
-          gl_FragColor=vec4(mix(col,vec3(1.0),0.28*iso)*tf.rgb,0.54*tf.a);
+          col=mix(col*mix(vec3(1.0),tf.rgb,0.45),vec3(0.95,0.98,1.0),0.32*iso);
+          col=mix(col,vec3(0.22,0.82,0.98),border*0.75);
+          float alpha=clamp(0.52*max(0.35,tf.a)+0.22*iso+0.35*border,0.0,0.92);
+          gl_FragColor=vec4(col,alpha);
         }
       `
     })
@@ -1129,18 +1173,7 @@ function initFieldParticle3D(){
   gFieldParticle.add(fp3SliceMesh);
 
   // Beer-Lambert 3D Volumetric Raymarching Bounding Box (WebGL1/2 compatible GLSL + live PDE sampling)
-  window.fp3TfData = new Uint8Array(256 * 4);
-  window.fp3TfTex = new THREE.DataTexture(window.fp3TfData, 256, 1, THREE.RGBAFormat);
-  window.fp3TfTex.minFilter = THREE.LinearFilter; window.fp3TfTex.magFilter = THREE.LinearFilter;
-  window.fp3TfTex.wrapS = THREE.ClampToEdgeWrapping; window.fp3TfTex.wrapT = THREE.ClampToEdgeWrapping;
-  window.fp3TfTex.generateMipmaps = false;
-  window.fp3PreintData = new Uint8Array(256 * 256 * 4);
-  window.fp3PreintTex = new THREE.DataTexture(window.fp3PreintData, 256, 256, THREE.RGBAFormat);
-  window.fp3PreintTex.minFilter = THREE.LinearFilter; window.fp3PreintTex.magFilter = THREE.LinearFilter;
-  window.fp3PreintTex.wrapS = THREE.ClampToEdgeWrapping; window.fp3PreintTex.wrapT = THREE.ClampToEdgeWrapping;
-  window.fp3PreintTex.generateMipmaps = false;
-  const initSteps = window.emgQualityTier === "low" ? 12 : 24;
-  setTimeout(()=>{ if(window.fp3TfTex && typeof rebuildTransferFunctionLut === "function") rebuildTransferFunctionLut(); },0);
+  const initSteps = window.emgQualityTier === "low" ? 16 : 36;
   fp3VolUniforms = {
     uTime: { value: 0.0 }, uFieldStr: { value: 1.0 }, uPreset: { value: 0 },
     uShockAmp: { value: 0.0 }, uShockR: { value: 0.0 }, uPdeTex: { value: null },
@@ -1238,7 +1271,7 @@ function initFieldParticle3D(){
           vec3 rd = normalize(vEntryLocal - cameraPosition);
           vec2 hit = intersectBox(ro, rd, uBoxHalf);
           if(hit.y <= hit.x) discard;
-          int steps = clamp(uMaxSteps, 12, 32);
+          int steps = clamp(uMaxSteps, 12, 40);
           int ts = clamp(uTemporalSamples, 1, 4);
           float dt = (hit.y - hit.x) / float(steps);
           vec3 accum = vec3(0.0);
@@ -1247,8 +1280,12 @@ function initFieldParticle3D(){
           float bn=texture2D(uStbnTex,bnUv).r;
           float hashJ=fract(52.9829189 * fract(dot(gl_FragCoord.xy + fract(uTime) * 37.0, vec2(0.06711056, 0.00583715))));
           float jitter=mix(hashJ,bn,uUseStbn);
-          float lightShadow=0.0;
-          for(int i = 0; i < 32; i++){
+          vec3 L=normalize(vec3(-0.42,0.72,0.54));
+          vec3 L2=normalize(vec3(0.65,-0.25,-0.55));
+          float g=0.35, cosT=dot(rd,L);
+          float hg=(1.0-g*g)/(12.56637*pow(max(0.05,1.0+g*g-2.0*g*cosT),1.5));
+          float phaseBoost=0.82+1.45*hg;
+          for(int i = 0; i < 40; i++){
             if(i >= steps) break;
             vec3 stepCol=vec3(0.0);
             float stepAlpha=0.0;
@@ -1268,10 +1305,9 @@ function initFieldParticle3D(){
               float a=clamp(slab.a*(0.34+0.66*dens),0.0,0.88);
               vec4 pg=samplePdePacked(pos);
               vec3 grad=normalize(pg.gba+vec3(1e-4));
-              vec3 L=normalize(vec3(-0.42,0.72,0.54));
-              float ndl=0.42+0.58*max(0.0,dot(grad,L));
-              float rim=pow(1.0-max(0.0,dot(-rd,grad)),2.0);
-              vec3 col=mix(vec3(0.10,0.62,1.0),vec3(1.0,0.22,0.44),q)*(0.76+0.24*slab.rgb);
+              float ndl=0.40+0.60*max(0.0,dot(grad,L))+0.24*max(0.0,dot(grad,L2));
+              float rim=pow(1.0-max(0.0,dot(-rd,grad)),2.2);
+              vec3 col=mix(vec3(0.10,0.62,1.0),vec3(1.0,0.22,0.44),q)*(0.74+0.26*slab.rgb);
               if(uVolShadingMode==1){ float gm=clamp(length(pg.gba)*1.7,0.0,1.0); col=mix(vec3(0.06,0.40,1.0),vec3(1.0,0.65,0.10),gm)*(0.68+0.56*gm); }
               else if(uVolShadingMode==2){
                 vec3 flow=normalize(pg.gba+vec3(1e-5));
@@ -1280,7 +1316,7 @@ function initFieldParticle3D(){
                 float n1=fract(sin(dot(p1,vec3(17.13,31.71,11.93))+uTime*0.75)*43758.5453);
                 float lic=0.5+0.5*(n0+n1-1.0); col*=0.70+0.62*clamp(lic,0.0,1.0);
               }
-              else { col*=ndl+0.34*rim; col+=vec3(0.18,0.34,0.52)*pow(max(0.0,1.0-abs(q-0.5)*1.9),2.0)*0.22; }
+              else { col*=ndl*phaseBoost+0.36*rim; col+=vec3(0.18,0.34,0.52)*pow(max(0.0,1.0-abs(q-0.5)*1.9),2.0)*0.24; }
               stepCol+=col*a; stepAlpha+=a;
             }
             stepCol/=float(ts); stepAlpha/=float(ts);
@@ -1288,7 +1324,7 @@ function initFieldParticle3D(){
             trans*=max(0.0,1.0-stepAlpha);
             if(trans<0.008) break;
           }
-          float alphaOut=clamp(1.0-trans,0.0,0.80);
+          float alphaOut=clamp(1.0-trans,0.0,0.82);
           if(alphaOut<0.008) discard;
           gl_FragColor=vec4(accum,alphaOut);
         }
@@ -1304,7 +1340,16 @@ function initFieldParticle3D(){
   // decimated and throttled so it remains a visual research layer, not a solver.
   const isoMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending,
     vertexShader:`varying vec3 vN;varying vec3 vW;attribute vec3 color;varying vec3 vC;void main(){vN=normalize(normalMatrix*normal);vC=color;vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
-    fragmentShader:`varying vec3 vN;varying vec3 vW;varying vec3 vC;void main(){vec3 V=normalize(cameraPosition-vW);float rim=pow(1.0-max(0.0,dot(normalize(vN),V)),2.15);vec3 c=vC*(0.72+0.72*rim);gl_FragColor=vec4(c,0.26+0.42*rim);}`
+    fragmentShader:`varying vec3 vN;varying vec3 vW;varying vec3 vC;void main(){
+      vec3 N=normalize(vN), V=normalize(cameraPosition-vW);
+      float ndv=abs(dot(N,V));
+      float rim=pow(1.0-ndv,2.1);
+      vec3 L1=normalize(vec3(0.45,0.85,0.55)), L2=normalize(vec3(-0.65,0.25,-0.55));
+      float spec=pow(max(0.0,dot(N,normalize(L1+V))),36.0)+0.55*pow(max(0.0,dot(N,normalize(L2+V))),24.0);
+      vec3 irid=mix(vC,vec3(0.55,0.92,1.0),rim*0.38);
+      vec3 c=irid*(0.68+0.78*rim)+vec3(1.0)*spec*0.65;
+      gl_FragColor=vec4(c,clamp(0.24+0.44*rim+0.24*spec,0.0,0.88));
+    }`
   });
   fp3IsoMesh=new THREE.Mesh(new THREE.BufferGeometry(),isoMat);
   fp3IsoMesh.visible=false; fp3IsoMesh.frustumCulled=false; fp3IsoMesh.renderOrder=32; gFieldParticle.add(fp3IsoMesh);
@@ -1391,8 +1436,7 @@ function initFieldParticle3D(){
   `;
   const fresnelShellMat = new THREE.ShaderMaterial({
     uniforms: fp3ShaderUniforms,
-    transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, wireframe: true,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    transparent: true, depthWrite: false, depthTest: true, side: THREE.FrontSide, blending: THREE.AdditiveBlending,
     vertexShader: instancedBaseVert,
     fragmentShader: `
       uniform float uTime;
@@ -1401,32 +1445,37 @@ function initFieldParticle3D(){
       varying vec3 vInstCol;
       varying vec3 vLocalPos;
       void main(){
-        float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
-        float fres = pow(1.0 - ndv, 1.8);
-        float shimmer = 0.96 + 0.04 * sin(uTime * 1.15 + vLocalPos.y * 5.0 + vLocalPos.x * 3.0);
-        vec3 col = mix(vInstCol, vec3(1.0), 0.25 * fres) * (0.75 + 0.75 * fres) * shimmer;
-        gl_FragColor = vec4(col, 0.34 + 0.52 * fres);
+        vec3 N = normalize(vNormalV);
+        vec3 V = normalize(vViewDir);
+        float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.2);
+        float bands = 0.78 + 0.22 * sin(vLocalPos.y * 28.0 - uTime * 2.4);
+        vec3 L = normalize(vec3(0.45, 0.75, 0.55));
+        float spec = pow(max(0.0, dot(N, normalize(L + V))), 24.0);
+        vec3 col = mix(vInstCol, vec3(1.0), 0.32 * fres) * (0.48 + 0.95 * fres) * bands + vec3(1.0) * spec * 0.42;
+        float a = clamp(0.10 + 0.62 * fres + 0.20 * spec, 0.0, 0.90);
+        gl_FragColor = vec4(col, a);
       }
     `
   });
   const topoShellMatB = new THREE.ShaderMaterial({
     uniforms: fp3ShaderUniforms,
-    transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, wireframe: true,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    transparent: true, depthWrite: false, depthTest: true, side: THREE.FrontSide, blending: THREE.AdditiveBlending,
     vertexShader: instancedBaseVert,
     fragmentShader: `
       varying vec3 vNormalV;
       varying vec3 vViewDir;
       varying vec3 vInstCol;
       void main(){
-        float fres = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 2.1);
-        gl_FragColor = vec4(vInstCol * (0.65 + 0.55 * fres), 0.14 + 0.30 * fres);
+        float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 3.2);
+        gl_FragColor = vec4(vInstCol * (0.45 + 0.85 * fres), 0.04 + 0.24 * fres);
       }
     `
   });
   const topoRingMat = new THREE.ShaderMaterial({
     uniforms: fp3ShaderUniforms,
-    transparent: true, depthWrite: false, depthTest: false,
+    transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending,
     vertexShader: instancedBaseVert,
     fragmentShader: `
       uniform float uTime;
@@ -1438,14 +1487,14 @@ function initFieldParticle3D(){
         float ang = atan(vLocalPos.y, vLocalPos.x);
         float wave = 0.5 + 0.5 * sin(ang * 3.0 - uTime * 4.5);
         float fres = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 1.4);
-        vec3 col = mix(vInstCol, vec3(1.0), 0.35 * wave) * (0.70 + 0.85 * wave + 0.35 * fres);
-        gl_FragColor = vec4(col, 0.28 + 0.44 * wave);
+        vec3 col = mix(vInstCol, vec3(1.0), 0.40 * wave) * (0.65 + 0.95 * wave + 0.40 * fres);
+        gl_FragColor = vec4(col, 0.24 + 0.52 * wave);
       }
     `
   });
   const topoCoreMat = new THREE.ShaderMaterial({
     uniforms: fp3ShaderUniforms,
-    transparent: true, depthWrite: false, depthTest: false,
+    transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending,
     vertexShader: instancedBaseVert,
     fragmentShader: `
       varying vec3 vNormalV;
@@ -1453,18 +1502,18 @@ function initFieldParticle3D(){
       varying vec3 vInstCol;
       void main(){
         float ndv = clamp(abs(dot(normalize(vNormalV), normalize(vViewDir))), 0.0, 1.0);
-        float hot = pow(ndv, 1.8);
-        vec3 col = mix(vInstCol * 1.15, vec3(1.0), 0.65 * hot);
-        gl_FragColor = vec4(col, 0.72 + 0.28 * hot);
+        float hot = pow(ndv, 1.6);
+        vec3 col = mix(vInstCol * 1.25, vec3(1.0), 0.72 * hot);
+        gl_FragColor = vec4(col, 0.75 + 0.25 * hot);
       }
     `
   });
   const topoQuarkMat = topoCoreMat.clone();
-  fp3TopoShellA=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.10,1),fresnelShellMat,FP3_MAX_PARTICLES);
-  fp3TopoShellB=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.15,1),topoShellMatB,FP3_MAX_PARTICLES);
-  fp3TopoRing=new THREE.InstancedMesh(new THREE.TorusGeometry(.11,.009,6,20),topoRingMat,FP3_MAX_PARTICLES);
-  fp3TopoCore=new THREE.InstancedMesh(new THREE.SphereGeometry(.040,8,6),topoCoreMat,FP3_MAX_PARTICLES);
-  fp3TopoQuarks=new THREE.InstancedMesh(new THREE.SphereGeometry(.045,8,6),topoQuarkMat,FP3_MAX_PARTICLES*3);
+  fp3TopoShellA=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.115,2),fresnelShellMat,FP3_MAX_PARTICLES);
+  fp3TopoShellB=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.165,2),topoShellMatB,FP3_MAX_PARTICLES);
+  fp3TopoRing=new THREE.InstancedMesh(new THREE.TorusGeometry(0.122,0.0085,10,32),topoRingMat,FP3_MAX_PARTICLES);
+  fp3TopoCore=new THREE.InstancedMesh(new THREE.SphereGeometry(0.045,14,10),topoCoreMat,FP3_MAX_PARTICLES);
+  fp3TopoQuarks=new THREE.InstancedMesh(new THREE.SphereGeometry(0.036,12,8),topoQuarkMat,FP3_MAX_PARTICLES*3);
   // Allocate instance-colour buffers up front; every active slot is then written by fp3SyncGlyphs.
   [fp3TopoShellA,fp3TopoShellB,fp3TopoRing,fp3TopoCore,fp3TopoQuarks].forEach(m=>{ if(!m.instanceColor) m.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(m.instanceMatrix.count*3),3); });
   [fp3TopoShellA,fp3TopoShellB,fp3TopoRing,fp3TopoCore,fp3TopoQuarks].forEach((m,i)=>{m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);m.frustumCulled=false;m.renderOrder=31+i;gFieldParticle.add(m);});

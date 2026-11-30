@@ -746,14 +746,16 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
       <div class="ctl"><label>Amp <output id="v3Amp">1.05</output></label><input type="range" id="s3Amp" min="10" max="200" value="105" oninput="phase3D.amp=this.value/100;document.getElementById('v3Amp').textContent=phase3D.amp.toFixed(2)"></div>
     </div>
     <h2>3D Post-Processing &amp; Bloom <button type="button" style="padding:2px 6px;font-size:7.4px" onclick="resetPostFX3D()">Reset</button></h2>
-    <label class="chk-row"><input type="checkbox" id="chkBloom3D" onchange="updatePostFX3D()"/> Enable Unreal Bloom</label>
+    <label class="chk-row"><input type="checkbox" id="chkBloom3D" onchange="updatePostFX3D()" checked/> Enable Unreal Bloom</label>
     <label class="chk-row"><input type="checkbox" id="chkAgx3D" onchange="updatePostFX3D()" checked/> Research tone: AgX-like highlight rolloff</label>
     <label class="chk-row"><input type="checkbox" id="chkStbn3D" onchange="updateAdvancedVolumeGraphics()" checked/> STBN-style temporal volume jitter</label>
+    <label class="chk-row"><input type="checkbox" id="chkLensFx3D" onchange="updatePostFX3D()" checked/> Optical lens polish (vignette &amp; micro-dispersion)</label>
+    <label class="chk-row"><input type="checkbox" id="chkSharpen3D" onchange="updatePostFX3D()" checked/> Contrast-adaptive micro-sharpen (CAS)</label>
     <div class="grid2">
-      <div class="ctl"><label>Strength <output id="vBloomStr">0.24</output></label><input type="range" id="sBloomStr" min="0" max="150" value="24" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Radius <output id="vBloomRad">0.32</output></label><input type="range" id="sBloomRad" min="0" max="120" value="32" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Threshold <output id="vBloomThr">0.48</output></label><input type="range" id="sBloomThr" min="0" max="100" value="48" oninput="updatePostFX3D()"/></div>
-      <div class="ctl"><label>Exposure <output id="vToneExp">1.06</output></label><input type="range" id="sToneExp" min="50" max="200" value="106" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Strength <output id="vBloomStr">0.34</output></label><input type="range" id="sBloomStr" min="0" max="150" value="34" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Radius <output id="vBloomRad">0.42</output></label><input type="range" id="sBloomRad" min="0" max="120" value="42" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Threshold <output id="vBloomThr">0.52</output></label><input type="range" id="sBloomThr" min="0" max="100" value="52" oninput="updatePostFX3D()"/></div>
+      <div class="ctl"><label>Exposure <output id="vToneExp">1.08</output></label><input type="range" id="sToneExp" min="50" max="200" value="108" oninput="updatePostFX3D()"/></div>
     </div>
     <div class="metric"><span>Active 3D Regime</span><b class="c" id="m3State">Proton (p⁺)</b></div>
     <div class="metric"><span>Derived / DESY Output</span><b class="e" id="m3Mass">938.2517 MeV</b></div>

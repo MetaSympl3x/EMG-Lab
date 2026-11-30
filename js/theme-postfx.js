@@ -6,15 +6,18 @@ function apply3DThemeAndPostFX(){
   renderer.setClearColor(bgHex, 1);
   if(scene.fog) scene.fog.color.setHex(bgHex);
   if(window.starPoints3D) window.starPoints3D.visible = !lt;
+  if(window.stableBackdrop3D?.material?.uniforms?.uLightTheme){
+    window.stableBackdrop3D.material.uniforms.uLightTheme.value = lt ? 1.0 : 0.0;
+  }
   updatePostFX3D();
 }
 
 function updatePostFX3D(){
   const enabled = $("chkBloom3D") ? $("chkBloom3D").checked : true;
-  const str = $("sBloomStr") ? Number($("sBloomStr").value) / 100 : 0.24;
-  const rad = $("sBloomRad") ? Number($("sBloomRad").value) / 100 : 0.32;
-  const thr = $("sBloomThr") ? Number($("sBloomThr").value) / 100 : 0.48;
-  const exp = $("sToneExp") ? Number($("sToneExp").value) / 100 : 1.06;
+  const str = $("sBloomStr") ? Number($("sBloomStr").value) / 100 : 0.34;
+  const rad = $("sBloomRad") ? Number($("sBloomRad").value) / 100 : 0.42;
+  const thr = $("sBloomThr") ? Number($("sBloomThr").value) / 100 : 0.52;
+  const exp = $("sToneExp") ? Number($("sToneExp").value) / 100 : 1.08;
   if($("vBloomStr")) $("vBloomStr").textContent = str.toFixed(2);
   if($("vBloomRad")) $("vBloomRad").textContent = rad.toFixed(2);
   if($("vBloomThr")) $("vBloomThr").textContent = thr.toFixed(2);
@@ -26,8 +29,14 @@ function updatePostFX3D(){
     window.bloomPass3D.threshold = thr;
   }
   if(window.agxPass3D){
+    const lt = isLightTheme();
+    const lensOn = ($("chkLensFx3D")?.checked !== false) && !lt;
+    const sharpOn = ($("chkSharpen3D")?.checked !== false) && !lt;
     window.agxPass3D.uniforms.uExposure.value = exp;
-    window.agxPass3D.uniforms.uEnabled.value = ($("chkAgx3D")?.checked && !isLightTheme()) ? 1.0 : 0.0;
+    window.agxPass3D.uniforms.uEnabled.value = ($("chkAgx3D")?.checked && !lt) ? 1.0 : 0.0;
+    if(window.agxPass3D.uniforms.uVignette) window.agxPass3D.uniforms.uVignette.value = lensOn ? 0.24 : 0.0;
+    if(window.agxPass3D.uniforms.uChroma) window.agxPass3D.uniforms.uChroma.value = lensOn ? 0.0014 : 0.0;
+    if(window.agxPass3D.uniforms.uSharpen) window.agxPass3D.uniforms.uSharpen.value = sharpOn ? 0.22 : 0.0;
   }
   if(window.bhLensingPass3D){
     const active=phase3BHLensing && mode3D==="a" && !isLightTheme() && !!window.emgComposerHealthy;
@@ -47,10 +56,13 @@ function updateAdvancedVolumeGraphics(){
 
 function resetPostFX3D(){
   if($("chkBloom3D")) $("chkBloom3D").checked = true;
-  if($("sBloomStr")) $("sBloomStr").value = 24;
-  if($("sBloomRad")) $("sBloomRad").value = 32;
-  if($("sBloomThr")) $("sBloomThr").value = 48;
-  if($("sToneExp")) $("sToneExp").value = 106;
+  if($("chkAgx3D")) $("chkAgx3D").checked = true;
+  if($("chkLensFx3D")) $("chkLensFx3D").checked = true;
+  if($("chkSharpen3D")) $("chkSharpen3D").checked = true;
+  if($("sBloomStr")) $("sBloomStr").value = 34;
+  if($("sBloomRad")) $("sBloomRad").value = 42;
+  if($("sBloomThr")) $("sBloomThr").value = 52;
+  if($("sToneExp")) $("sToneExp").value = 108;
   updatePostFX3D();
   toast("3D Post-FX reset to defaults");
 }

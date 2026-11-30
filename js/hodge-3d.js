@@ -568,7 +568,16 @@ function updatePEPS3D(){
     renderChart3D("line", { labels: cs, datasets: [{ label: "Bound 3·ln(χ)", data: sb, borderColor: "#fbbf24", borderDash: [4, 4], pointRadius: 0 }, { label: "RT Cut Entropy", data: so, borderColor: "#2dd4bf", fill: true, backgroundColor: "rgba(45,212,191,0.14)", pointRadius: 0 }, { label: "Live Panel D", data: livePt, borderColor: "#f43f5e", backgroundColor: "#f43f5e", pointRadius: 5, showLine: false }] });
   }
 }
-function updateOp3D(v){ op3D = v / 100; $("v3Op").textContent = `${v}%`; zoneSpheres.forEach((s, i) => s.material.opacity = Math.min(0.95, op3D * [1.45, 1.15, 0.85, 0.55][i])); }
+function updateOp3D(v){
+  op3D = v / 100;
+  $("v3Op").textContent = `${v}%`;
+  const weights = [1.45, 1.15, 0.85, 0.55];
+  zoneSpheres.forEach((s, i) => {
+    const op = Math.min(0.95, op3D * weights[i]);
+    if(s.material?.uniforms?.uOpacity) s.material.uniforms.uOpacity.value = op;
+    if(s.material) s.material.opacity = op;
+  });
+}
 function updateSpd3D(v){ spd3D = v / 100; $("v3Spd").textContent = `${spd3D.toFixed(1)}x`; }
 function setCamPreset(p){
   if(!inited3D) return;
@@ -602,6 +611,10 @@ function resize3D(){
   if(composer){
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(w, h);
+  }
+  if(window.agxPass3D?.uniforms?.uResolution){
+    const pr = renderer.getPixelRatio();
+    window.agxPass3D.uniforms.uResolution.value.set(w * pr, h * pr);
   }
 }
 
@@ -676,6 +689,11 @@ function tick3D(now){
   const dt = clock3D.getDelta() * spd3D; elapsed3D += dt; const elapsed = elapsed3D;
   if(pulse3DEnergy > 0.002) pulse3DEnergy *= 0.94; else pulse3DEnergy = 0;
   const boost = 1 + pulse3DEnergy * 2.2;
+  if(window.stableBackdrop3D?.material?.uniforms?.uTime) window.stableBackdrop3D.material.uniforms.uTime.value = elapsed;
+  if(window.bhReflectionUniforms?.uTime) window.bhReflectionUniforms.uTime.value = elapsed;
+  if(window.labHoloRings3D?.length){
+    window.labHoloRings3D.forEach((ring, i) => { ring.rotation.z = elapsed * (i % 2 ? -0.14 : 0.11); });
+  }
 
   // Render the core scene before any mode-specific simulation work. If a research
   // simulation path throws, the WebGL laboratory must still remain visible.
@@ -705,8 +723,12 @@ function tick3D(now){
       s.rotation.y += dt * 0.22 * boost * (i % 2 ? -1 : 1) * (1 + i * 0.15);
       s.rotation.x = Math.sin(elapsed * 0.35 + i) * 0.14;
       s.scale.setScalar(1 + pulse3DEnergy * 0.09 * Math.sin(elapsed * 18 + i));
+      if(s.material?.uniforms?.uTime) s.material.uniforms.uTime.value = elapsed;
     });
-    if(knotMesh){ knotMesh.rotation.y = elapsed * 0.65; knotMesh.rotation.z = Math.sin(elapsed * 0.8) * 0.12; }
+    if(knotMesh){
+      knotMesh.rotation.y = elapsed * 0.65; knotMesh.rotation.z = Math.sin(elapsed * 0.8) * 0.12;
+      if(knotMesh.material?.uniforms?.uTime) knotMesh.material.uniforms.uTime.value = elapsed;
+    }
     quarkGrp.rotation.y = -elapsed * 0.95 * boost;
     fluxCyls.forEach(({ tM, qM }) => { tM.position.copy(qM.position).multiplyScalar(0.5); tM.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), qM.position.clone().normalize()); });
     if(vis3D.flux){

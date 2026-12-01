@@ -199,11 +199,7 @@ function init3DCore(){
           vec3 t=agxApprox(base);
           float vig=1.0-smoothstep(0.28,0.94,dot(d,d))*uVignette;
           float dither=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-0.5)/255.0;
-          vec3 linCol=clamp(t*vig+dither,0.0,1.0);
-          // Exact Linear-sRGB -> sRGB OETF transfer for EffectComposer final screen output
-          vec3 lo=linCol*12.92;
-          vec3 hi=1.055*pow(max(linCol,vec3(0.0)),vec3(1.0/2.4))-0.055;
-          vec3 outCol=mix(lo,hi,step(vec3(0.0031308),linCol));
+          vec3 outCol=clamp(t*vig+dither,0.0,1.0);
           gl_FragColor=vec4(mix(q.rgb,outCol,uEnabled),q.a);
         }`
     });

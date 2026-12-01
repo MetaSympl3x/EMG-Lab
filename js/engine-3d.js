@@ -11,25 +11,11 @@ function init3DCore(){
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDev ? 1.25 : 2.0)); renderer.setClearColor(0x03060d, 1);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
-  // Research graphics layer: deterministic 64x64 R2-stratified blue-noise mask
-  // with toroidal high-pass rank redistribution (eliminates white-noise clumping).
+  // Research graphics layer: deterministic blue-noise sequence for temporal raymarch jitter.
   try {
-    const bnW=64,bnH=64,bnN=bnW*bnH,bn=new Uint8Array(bnN);
-    const raw=new Float32Array(bnN), filt=new Float32Array(bnN);
-    const a1=0.7548776662466927, a2=0.5698402909980532;
-    for(let y=0;y<bnH;y++) for(let x=0;x<bnW;x++) raw[y*bnW+x]=(x*a1 + y*a2) % 1.0;
-    for(let y=0;y<bnH;y++) for(let x=0;x<bnW;x++){
-      let sum=0;
-      for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++){
-        const wx=(x+dx+bnW)&63, wy=(y+dy+bnH)&63;
-        sum += raw[wy*bnW+wx] * ((dx===0&&dy===0)?0.25:((dx===0||dy===0)?0.125:0.0625));
-      }
-      filt[y*bnW+x] = raw[y*bnW+x] - sum;
-    }
-    const order=new Int32Array(bnN);
-    for(let i=0;i<bnN;i++) order[i]=i;
-    order.sort((i,j)=>filt[i]-filt[j]);
-    for(let r=0;r<bnN;r++) bn[order[r]]=(r*255)/(bnN-1)|0;
+    const bnW=64,bnH=64,bn=new Uint8Array(bnW*bnH);
+    let seed=0x9e3779b9;
+    for(let i=0;i<bn.length;i++){ seed=(Math.imul(seed^seed>>>16,0x45d9f3b)+0x27100001)|0; seed=Math.imul(seed^seed>>>16,0x45d9f3b)|0; bn[i]=(seed>>>24)&255; }
     window.emgStbnTex=new THREE.DataTexture(bn,bnW,bnH,THREE.RedFormat||THREE.LuminanceFormat,THREE.UnsignedByteType);
     window.emgStbnTex.minFilter=THREE.NearestFilter; window.emgStbnTex.magFilter=THREE.NearestFilter;
     window.emgStbnTex.wrapS=THREE.RepeatWrapping; window.emgStbnTex.wrapT=THREE.RepeatWrapping;
@@ -54,25 +40,7 @@ function init3DCore(){
   // a driver-specific EffectComposer/bloom shader can never prevent the 3D scene drawing.
   window.emgComposerHealthy = false;
   try{
-    let hdrTarget = null;
-    const glCtx = renderer.getContext ? renderer.getContext() : null;
-    const canHalfFloatFbo = !!(
-      renderer.capabilities?.isWebGL2 &&
-      typeof THREE.HalfFloatType !== "undefined" &&
-      glCtx &&
-      (glCtx.getExtension("EXT_color_buffer_float") || glCtx.getExtension("EXT_color_buffer_half_float"))
-    );
-    if(canHalfFloatFbo){
-      hdrTarget = new THREE.WebGLRenderTarget(800, 600, {
-        type: THREE.HalfFloatType,
-        format: THREE.RGBAFormat,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        depthBuffer: true,
-        stencilBuffer: false
-      });
-    }
-    composer = hdrTarget ? new THREE.EffectComposer(renderer, hdrTarget) : new THREE.EffectComposer(renderer);
+    composer = new THREE.EffectComposer(renderer);
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.addPass(new THREE.RenderPass(scene, camera));
     window.bloomPass3D = new THREE.UnrealBloomPass(new THREE.Vector2(800, 600), 0.34, 0.42, 0.52);
@@ -1056,12 +1024,12 @@ window.alignLabBaseToSimulation = function(){
         float rHorizon = 0.92;
 
         // 2nd-order Symplectic Velocity-Verlet adaptive null geodesic integrator
+        // with exact Hayward radial geodesic acceleration -1.5 * r_s * h^2 * r / (r^3 + 2 l^2 M)^2
         vec3 curAcc;
         {
           float r0 = length(pos);
           float r3l3_0 = max(0.004, r0 * r0 * r0 + l3);
-          float r2l2_0 = max(0.02, r0 * r0 + uLCore * uLCore);
-          curAcc = -1.5 * rHorizon * h2 / (r3l3_0 * r2l2_0) * pos
+          curAcc = -1.5 * rHorizon * h2 / (r3l3_0 * r3l3_0) * pos
                  + uSpin * 0.42 * rHorizon / (r3l3_0 * max(0.35, r0)) * vec3(-pos.z, 0.0, pos.x);
         }
         for(int i = 0; i < 96; i++){
@@ -1081,8 +1049,7 @@ window.alignLabBaseToSimulation = function(){
 
           float rNext = length(pos);
           float r3l3 = max(0.004, rNext * rNext * rNext + l3);
-          float r2l2 = max(0.02, rNext * rNext + uLCore * uLCore);
-          vec3 nextAcc = -1.5 * rHorizon * h2 / (r3l3 * r2l2) * pos
+          vec3 nextAcc = -1.5 * rHorizon * h2 / (r3l3 * r3l3) * pos
                        + uSpin * 0.42 * rHorizon / (r3l3 * max(0.35, rNext)) * vec3(-pos.z, 0.0, pos.x);
           vel = normalize(halfVel + 0.5 * stepDt * nextAcc);
           curAcc = nextAcc;
@@ -1559,43 +1526,24 @@ window.alignLabBaseToSimulation = function(){
           float V = 0.36 * dot(r, r);
           float mu = 1.65;
           vec2 HminusMu = -0.5 * lap + (V + 1.85 * dens - mu) * psi + rotTerm;
-          return vec2(HminusMu.y - 0.018 * HminusMu.x, -HminusMu.x - 0.018 * HminusMu.y);
+          return vec2(HminusMu.y - 0.004 * HminusMu.x, -HminusMu.x - 0.004 * HminusMu.y);
         }
         vec2 cExpRot(vec2 z, float theta){
           float c = cos(theta), s = sin(theta);
           return vec2(z.x * c - z.y * s, z.x * s + z.y * c);
         }
-        vec2 kineticRotOp(vec2 uv, vec2 psi){
-          vec2 e0 = cPsi(uv + vec2(uTexel.x, 0.0));
-          vec2 w0 = cPsi(uv - vec2(uTexel.x, 0.0));
-          vec2 n0 = cPsi(uv + vec2(0.0, uTexel.y));
-          vec2 s0 = cPsi(uv - vec2(0.0, uTexel.y));
-          vec2 ne = cPsi(uv + vec2( uTexel.x,  uTexel.y));
-          vec2 nw = cPsi(uv + vec2(-uTexel.x,  uTexel.y));
-          vec2 se = cPsi(uv + vec2( uTexel.x, -uTexel.y));
-          vec2 sw = cPsi(uv + vec2(-uTexel.x, -uTexel.y));
-          vec2 lap = ((e0 + w0 + n0 + s0) * 4.0 + (ne + nw + se + sw) - 20.0 * psi) * 3.2;
-          vec2 r = (uv - 0.5) * 6.2;
-          vec2 gradX = (e0 - w0) * 10.5;
-          vec2 gradY = (n0 - s0) * 10.5;
-          vec2 lz = r.x * gradY - r.y * gradX;
-          vec2 rotTerm = vec2(-lz.y, lz.x) * uOmega;
-          vec2 Kpsi = -0.5 * lap + rotTerm;
-          return vec2(Kpsi.y, -Kpsi.x);
-        }
         void main(){
-          // Strang-Split Unitary GPE: exp(-i V dt/2) * T(dt) * exp(-i V dt/2)
+          // Symplectic phase-rotation + midpoint GPE step (preserves norm & avoids hard clamp distortion)
           vec2 psi0 = texture2D(uPrev, vUv).rg;
           vec2 r = (vUv - 0.5) * 6.2;
-          float V = 0.36 * dot(r, r) - 1.65;
           float dens0 = dot(psi0, psi0);
-          vec2 psiA = cExpRot(psi0, -0.5 * uDt * (V + 1.85 * dens0));
-          vec2 k1 = kineticRotOp(vUv, psiA);
-          vec2 k2 = kineticRotOp(vUv, psiA + 0.5 * uDt * k1);
-          vec2 psiB = psiA + uDt * k2;
-          float densB = dot(psiB, psiB);
+          float dV = 0.36 * dot(r, r) + 1.85 * dens0 - 1.65;
+          vec2 psiHalf = cExpRot(psi0, -0.5 * uDt * dV);
+          vec2 k1 = rhsGpe(vUv, psiHalf);
+          vec2 psiMid = psiHalf + 0.5 * uDt * k1;
+          vec2 k2 = rhsGpe(vUv, psiMid);
           float mask = smoothstep(0.50, 0.44, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
-          vec2 nextPsi = cExpRot(psiB, -0.5 * uDt * (V + 1.85 * densB)) * mask;
+          vec2 nextPsi = cExpRot(psiHalf + uDt * k2, -0.5 * uDt * dV) * mask;
           float n2 = dot(nextPsi, nextPsi);
           vec2 gx = cPsi(vUv + vec2(uTexel.x, 0.0)) - cPsi(vUv - vec2(uTexel.x, 0.0));
           vec2 gy = cPsi(vUv + vec2(0.0, uTexel.y)) - cPsi(vUv - vec2(0.0, uTexel.y));

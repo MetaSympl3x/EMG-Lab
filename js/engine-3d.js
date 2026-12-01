@@ -649,9 +649,12 @@ function init3DCore(){
     l: {lab:1, name:'3D Hall-MHD Plasma Lab'},
     w: {lab:2, name:'Dirac Bispinor & Klein Lab'},
     v: {lab:1, name:'Vlasov-Poisson Phase Lab'},
-    y: {lab:5, name:'3D Hopfion & Toron Lab'}
+    y: {lab:5, name:'3D Hopfion & Toron Lab'},
+    z: {lab:2, name:'Anyon Braiding & Topological Lab'},
+    q: {lab:3, name:'Analogue Acoustic Horizon Lab'},
+    r: {lab:5, name:'Heim Metron Subspace Lab'}
   };
-  const SIM_ORDER = ['d','c','b','a','s','h','k','m','g','f','l','w','v','y'];
+  const SIM_ORDER = ['d','c','b','a','s','h','k','m','g','f','l','w','v','y','z','q','r'];
   window.syncSimulationLab = function(mode){
     const cfg = SIM_LAB_MAP[mode] || SIM_LAB_MAP.f;
     window.setLabScene(cfg.lab, cfg.name);
@@ -680,7 +683,7 @@ function init3DCore(){
 window.keepSimulationAboveBase = function(){
   const simGroups = [
     window.gCorpuscle, window.gPhoton, window.gBH, window.gKKT, window.gHodge,
-    window.gKontra, window.gHalo, window.gPEPS, window.gFieldParticle
+    window.gKontra, window.gHalo, window.gPEPS, window.gFieldParticle, window.gAnyonBraid, window.gAcousticVortex, window.gHeimMetron
   ].filter(Boolean);
   const activeSim = simGroups.find(g => g.visible);
   if(!activeSim || !window.bhReflectionPlane) return;
@@ -733,7 +736,7 @@ window.clipFloorIntersectingRings = function(){
 window.alignLabBaseToSimulation = function(){
     const simGroups = [
       window.gCorpuscle, window.gPhoton, window.gBH, window.gKKT, window.gHodge,
-      window.gKontra, window.gHalo, window.gPEPS, window.gFieldParticle
+      window.gKontra, window.gHalo, window.gPEPS, window.gFieldParticle, window.gAnyonBraid, window.gAcousticVortex, window.gHeimMetron
     ].filter(Boolean);
     const activeSim = simGroups.find(g => g.visible);
     if(activeSim && !activeSim.userData.simulationScale20Applied){
@@ -2085,7 +2088,8 @@ function set3DMode(m){
   mode3D = m; $("mode3dSel").value = m;
   if(!inited3D) return;
   if(!gHallMhd) initNewRegimes3D();
-  [gCorpuscle, gPhoton, gBH, gKKT, gHodge, gKontra, gHalo, gPEPS, gFieldParticle, gHallMhd, gDiracSpinor, gVlasov2D2V, gHopfion3D].forEach(g => { if(g) g.visible = false; });
+  if(!gAnyonBraid) initRegimes15_17();
+  [gCorpuscle, gPhoton, gBH, gKKT, gHodge, gKontra, gHalo, gPEPS, gFieldParticle, gHallMhd, gDiracSpinor, gVlasov2D2V, gHopfion3D, gAnyonBraid, gAcousticVortex, gHeimMetron].forEach(g => { if(g) g.visible = false; });
   gCorpuscle.visible = (m === "d" || m === "c"); gPhoton.visible = (m === "b"); gBH.visible = (m === "a");
   gKKT.visible = (m === "s"); gHodge.visible = (m === "h"); gKontra.visible = (m === "k");
   gHalo.visible = (m === "m"); gPEPS.visible = (m === "g"); gFieldParticle.visible = (m === "f");
@@ -2093,8 +2097,12 @@ function set3DMode(m){
   if(gDiracSpinor) gDiracSpinor.visible = (m === "w");
   if(gVlasov2D2V) gVlasov2D2V.visible = (m === "v");
   if(gHopfion3D) gHopfion3D.visible = (m === "y");
+  if(gAnyonBraid) gAnyonBraid.visible = (m === "z");
+  if(gAcousticVortex) gAcousticVortex.visible = (m === "q");
+  if(gHeimMetron) gHeimMetron.visible = (m === "r");
 
   const isNewReg = (m === "l" || m === "w" || m === "v" || m === "y");
+  const isReg15_17 = (m === "z" || m === "q" || m === "r");
   $("ctl3dSoliton").classList.toggle("hidden", !(m === "d" || m === "c" || m === "s"));
   $("ctl3dBH").classList.toggle("hidden", m !== "a");
   $("ctl3dKontra").classList.toggle("hidden", m !== "k");
@@ -2102,9 +2110,38 @@ function set3DMode(m){
   $("ctl3dPEPS").classList.toggle("hidden", m !== "g");
   $("ctl3dFieldParticle").classList.toggle("hidden", m !== "f");
   $("ctl3dNewRegimes")?.classList.toggle("hidden", !isNewReg);
+  $("ctl3dRegimes15_17")?.classList.toggle("hidden", !isReg15_17);
   if(isNewReg) updateNewRegime3D();
+  if(isReg15_17){
+    const hdr = document.getElementById("hdrReg15_17");
+    const lA = document.getElementById("lblReg15A");
+    const lB = document.getElementById("lblReg15B");
+    const bRow = document.getElementById("braidActionRow");
+    if(m === "z"){
+      if(hdr) hdr.textContent = "Non-Abelian Anyon Braiding";
+      if(lA) lA.textContent = "Braid Twist Factor";
+      if(lB) lB.textContent = "Exchange Rotation ω";
+      if(bRow) bRow.classList.remove("hidden");
+    } else if(m === "q"){
+      if(hdr) hdr.textContent = "Analogue Acoustic Horizon";
+      if(lA) lA.textContent = "Sonic Horizon Scale r_s";
+      if(lB) lB.textContent = "Vortex Circulation Ω";
+      if(bRow) bRow.classList.add("hidden");
+    } else if(m === "r"){
+      if(hdr) hdr.textContent = "Heim Metron Subspace";
+      if(lA) lA.textContent = "Condensation Scale κ";
+      if(lB) lB.textContent = "Subspace Spin ω_56";
+      if(bRow) bRow.classList.add("hidden");
+    }
+    window.updateRegimes15_17();
+  }
 
-  const [st, nt] = MODE3D_NOTES[m];
+  const FALLBACK_NOTES_15_17 = {
+    z: ["Anyon Braiding & Topological Qubits", "Bishop-framed 3D non-abelian braid worldlines with σ₁ exchanges and Berry phase readout."],
+    q: ["Analogue Draining Vortex & Hawking Phonons", "Sonic horizon & ergosphere fluid funnel with correlated inward/outward phonon pairs."],
+    r: ["Heim Metron Condensation & R⁶/R¹² Eigenstates", "Nested metron condensation shells with internal subspace projection."]
+  };
+  const [st, nt] = (typeof MODE3D_NOTES !== "undefined" && MODE3D_NOTES[m]) ? MODE3D_NOTES[m] : FALLBACK_NOTES_15_17[m];
   $("mode3dNote").innerHTML = `<div class="stratum">${st}</div><br>${nt}`;
   $("dock3dTitle").textContent = `3D Analytics · ${st}`;
   if(window.syncSimulationLab && window.labSceneIndex !== undefined) window.syncSimulationLab(m);
@@ -2208,4 +2245,317 @@ window.computeBishopFrames = function(points){
     binormals[i] = new THREE.Vector3().crossVectors(ti, normals[i]).normalize();
   }
   return { tangents, normals, binormals };
+};
+
+
+// =========================================================================
+// REGIMES 15-17: NON-ABELIAN ANYON BRAIDING ('z'), ANALOGUE ACOUSTIC
+// HORIZON ('q'), AND HEIM METRON SUBSPACE EIGENSTATES ('r')
+// =========================================================================
+let gAnyonBraid = null, gAcousticVortex = null, gHeimMetron = null;
+const anyonBraidState = {
+  exchanges: 1,
+  berryPhaseRad: Math.PI / 5,
+  fMoveWeight: 0.6180339887,
+  tubes: [],
+  nodes: []
+};
+const acousticState = {
+  inwardPhonons: [],
+  outwardPhonons: [],
+  horizonMesh: null,
+  ergoMesh: null,
+  phononPts: null
+};
+const heimMetronState = {
+  shells: [],
+  axes: null
+};
+
+function buildBishopTubeGeometry(pts, radius = 0.042, tubularSegments = 140, radialSegments = 10){
+  const curve = new THREE.CatmullRomCurve3(pts, false);
+  const sampled = curve.getPoints(tubularSegments);
+  const frames = typeof window.computeBishopFrames === "function" ? window.computeBishopFrames(sampled) : null;
+  if(!frames) return new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
+  const nPts = sampled.length;
+  const positions = new Float32Array(nPts * (radialSegments + 1) * 3);
+  const normals = new Float32Array(nPts * (radialSegments + 1) * 3);
+  const uvs = new Float32Array(nPts * (radialSegments + 1) * 2);
+  const indices = [];
+  let pPtr = 0, uvPtr = 0;
+  for(let i = 0; i < nPts; i++){
+    const p = sampled[i], N = frames.normals[i], B = frames.binormals[i], v = i / (nPts - 1);
+    for(let j = 0; j <= radialSegments; j++){
+      const u = j / radialSegments;
+      const th = u * Math.PI * 2;
+      const cosT = Math.cos(th), sinT = Math.sin(th);
+      const nx = cosT * N.x + sinT * B.x;
+      const ny = cosT * N.y + sinT * B.y;
+      const nz = cosT * N.z + sinT * B.z;
+      normals[pPtr] = nx; normals[pPtr + 1] = ny; normals[pPtr + 2] = nz;
+      positions[pPtr] = p.x + radius * nx;
+      positions[pPtr + 1] = p.y + radius * ny;
+      positions[pPtr + 2] = p.z + radius * nz;
+      pPtr += 3;
+      uvs[uvPtr++] = u; uvs[uvPtr++] = v;
+    }
+  }
+  const stride = radialSegments + 1;
+  for(let i = 0; i < nPts - 1; i++){
+    for(let j = 0; j < radialSegments; j++){
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = (i + 1) * stride + (j + 1);
+      const d = i * stride + (j + 1);
+      indices.push(a, b, d, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function rebuildAnyonBraidMesh(twistScale = 1.0, spinSpeed = 1.15){
+  if(!gAnyonBraid || typeof THREE === "undefined") return;
+  while(gAnyonBraid.children.length){
+    const ch = gAnyonBraid.children.pop();
+    ch.geometry?.dispose();
+    ch.material?.dispose();
+  }
+  anyonBraidState.tubes = [];
+  anyonBraidState.nodes = [];
+
+  const strandColors = [0xf43f5e, 0x38bdf8, 0xfbbf24, 0x2dd4bf];
+  const nStrands = 3;
+  const nSegs = 150;
+  const braids = Math.max(1, Math.min(5, Math.abs(anyonBraidState.exchanges) || 1));
+  const dirSgn = anyonBraidState.exchanges >= 0 ? 1 : -1;
+
+  for(let s = 0; s < nStrands; s++){
+    const pts = [];
+    const baseAngle = (s / nStrands) * Math.PI * 2;
+    for(let i = 0; i <= nSegs; i++){
+      const u = i / nSegs;
+      const y = -2.1 + u * 4.2;
+      const activePair = (s === 0 || s === 1) ? 1 : 0;
+      const braidPhase = dirSgn * braids * Math.PI * u * twistScale;
+      const rad = 0.85 + 0.34 * Math.sin(u * Math.PI * 2 * braids + s * 2.1);
+      const ang = baseAngle + (activePair ? 0.55 * Math.sin(braidPhase) : 0.25 * Math.cos(braidPhase * 0.5));
+      pts.push(new THREE.Vector3(rad * Math.cos(ang), y, rad * Math.sin(ang)));
+    }
+    const geo = buildBishopTubeGeometry(pts, 0.044, 140, 10);
+    const col = strandColors[s % strandColors.length];
+    const mat = new THREE.MeshStandardMaterial({
+      color: col, emissive: col, emissiveIntensity: 0.72,
+      metalness: 0.35, roughness: 0.22, transparent: true, opacity: 0.90
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    gAnyonBraid.add(mesh);
+    anyonBraidState.tubes.push(mesh);
+
+    const midPt = pts[Math.floor(nSegs * 0.5)];
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(0.13, 16, 12),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: col, emissiveIntensity: 1.45, roughness: 0.15 })
+    );
+    core.position.copy(midPt);
+    gAnyonBraid.add(core);
+    anyonBraidState.nodes.push(core);
+  }
+}
+
+window.triggerAnyonBraidExchange = function(dir = 1){
+  anyonBraidState.exchanges += dir;
+  anyonBraidState.berryPhaseRad += dir * (Math.PI / 5);
+  const twist = parseFloat(document.getElementById("sReg15A")?.value || "1.0") || 1.0;
+  const spd = parseFloat(document.getElementById("sReg15B")?.value || "1.15") || 1.15;
+  rebuildAnyonBraidMesh(twist, spd);
+  if(typeof toast === "function"){
+    toast(`Anyon Exchange #${anyonBraidState.exchanges} · Berry φ = ${(anyonBraidState.berryPhaseRad / Math.PI).toFixed(2)}π`);
+  }
+};
+
+function initRegimes15_17(){
+  if(gAnyonBraid || typeof scene === "undefined") return;
+
+  gAnyonBraid = new THREE.Group();
+  gAnyonBraid.name = "Regime15_AnyonBraid";
+  gAnyonBraid.visible = false;
+  rebuildAnyonBraidMesh(1.0, 1.15);
+  scene.add(gAnyonBraid);
+
+  gAcousticVortex = new THREE.Group();
+  gAcousticVortex.name = "Regime16_AcousticHorizon";
+  gAcousticVortex.visible = false;
+
+  const funnelSegs = 64, radialSegs = 48;
+  const funnelGeo = new THREE.CylinderGeometry(3.2, 0.35, 2.2, radialSegs, funnelSegs, true);
+  const fPos = funnelGeo.attributes.position.array;
+  for(let i = 0; i < fPos.length; i += 3){
+    const x = fPos[i], y = fPos[i + 1], z = fPos[i + 2];
+    const r = Math.hypot(x, z) + 1e-4;
+    const normY = (y + 1.1) / 2.2;
+    const throat = 0.35 + 2.85 * Math.pow(normY, 0.65);
+    fPos[i] = (x / r) * throat;
+    fPos[i + 2] = (z / r) * throat;
+    fPos[i + 1] = -0.35 - 1.55 * (1.0 - normY * normY);
+  }
+  funnelGeo.computeVertexNormals();
+  const funnelMesh = new THREE.Mesh(
+    funnelGeo,
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true, transparent: true, opacity: 0.45 })
+  );
+  gAcousticVortex.add(funnelMesh);
+
+  const horizonRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.95, 0.028, 12, 72),
+    new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.92 })
+  );
+  horizonRing.rotation.x = Math.PI / 2;
+  horizonRing.position.y = -0.45;
+  gAcousticVortex.add(horizonRing);
+  acousticState.horizonMesh = horizonRing;
+
+  const ergoRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1.75, 0.018, 10, 72),
+    new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.65 })
+  );
+  ergoRing.rotation.x = Math.PI / 2;
+  ergoRing.position.y = -0.15;
+  gAcousticVortex.add(ergoRing);
+  acousticState.ergoMesh = ergoRing;
+
+  const phononCount = 64;
+  const pPos = new Float32Array(phononCount * 3);
+  const pCol = new Float32Array(phononCount * 3);
+  for(let i = 0; i < phononCount; i++){
+    const isOut = (i & 1) === 0;
+    const ang = (i / phononCount) * Math.PI * 8;
+    const rad = isOut ? (1.05 + (i % 16) * 0.14) : (0.35 + (i % 16) * 0.04);
+    pPos[i * 3] = rad * Math.cos(ang);
+    pPos[i * 3 + 1] = -0.35 + ((i % 12) - 6) * 0.06;
+    pPos[i * 3 + 2] = rad * Math.sin(ang);
+    pCol[i * 3] = isOut ? 0.99 : 0.18;
+    pCol[i * 3 + 1] = isOut ? 0.75 : 0.85;
+    pCol[i * 3 + 2] = isOut ? 0.18 : 0.78;
+  }
+  const phGeo = new THREE.BufferGeometry();
+  phGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+  phGeo.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
+  const phPts = new THREE.Points(
+    phGeo,
+    new THREE.PointsMaterial({
+      size: 0.12, vertexColors: true, transparent: true, opacity: 0.92,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    })
+  );
+  gAcousticVortex.add(phPts);
+  acousticState.phononPts = phPts;
+  scene.add(gAcousticVortex);
+
+  gHeimMetron = new THREE.Group();
+  gHeimMetron.name = "Regime17_HeimMetron";
+  gHeimMetron.visible = false;
+
+  const zoneRadii = [0.72, 1.38, 2.05, 2.75];
+  const zoneHexes = [0xf43f5e, 0x38bdf8, 0xfbbf24, 0xa78bfa];
+  heimMetronState.shells = zoneRadii.map((rad, idx) => {
+    const shell = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(rad, 2),
+      new THREE.MeshBasicMaterial({
+        color: zoneHexes[idx], wireframe: true, transparent: true,
+        opacity: 0.42 - idx * 0.06
+      })
+    );
+    gHeimMetron.add(shell);
+    return shell;
+  });
+
+  const x5x6Ring = new THREE.Mesh(
+    new THREE.TorusGeometry(1.65, 0.022, 12, 96),
+    new THREE.MeshBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0.85 })
+  );
+  x5x6Ring.rotation.x = Math.PI / 3;
+  gHeimMetron.add(x5x6Ring);
+  heimMetronState.axes = x5x6Ring;
+  scene.add(gHeimMetron);
+}
+
+window.updateRegimes15_17 = function(){
+  const aVal = parseFloat(document.getElementById("sReg15A")?.value || "1.0") || 1.0;
+  const bVal = parseFloat(document.getElementById("sReg15B")?.value || "1.15") || 1.15;
+  const outA = document.getElementById("vReg15A");
+  const outB = document.getElementById("vReg15B");
+  if(outA) outA.textContent = aVal.toFixed(2);
+  if(outB) outB.textContent = bVal.toFixed(2);
+
+  if(typeof mode3D !== "undefined"){
+    if(mode3D === "z"){
+      rebuildAnyonBraidMesh(aVal, bVal);
+      if(document.getElementById("m3State")) document.getElementById("m3State").textContent = `Anyon Braid (σ₁^${anyonBraidState.exchanges})`;
+      if(document.getElementById("m3Mass")) document.getElementById("m3Mass").textContent = `φ_Berry = ${(anyonBraidState.berryPhaseRad / Math.PI).toFixed(2)}π · τ=${anyonBraidState.fMoveWeight.toFixed(3)}`;
+    } else if(mode3D === "q"){
+      if(acousticState.horizonMesh){
+        const rH = Math.max(0.45, Math.min(1.6, aVal * 0.95));
+        acousticState.horizonMesh.scale.setScalar(rH / 0.95);
+      }
+      if(acousticState.ergoMesh){
+        acousticState.ergoMesh.scale.setScalar(Math.max(0.8, Math.min(2.4, aVal * 1.65)));
+      }
+      if(document.getElementById("m3State")) document.getElementById("m3State").textContent = `Acoustic Horizon (r_s=${(aVal * 0.95).toFixed(2)})`;
+      if(document.getElementById("m3Mass")) document.getElementById("m3Mass").textContent = `T_Hawking ∝ ${(bVal / Math.max(0.25, aVal)).toFixed(2)} · c_s=1.00`;
+    } else if(mode3D === "r"){
+      heimMetronState.shells.forEach((sh, i) => {
+        sh.scale.setScalar(0.75 + 0.25 * aVal + i * 0.04 * (bVal - 1.0));
+      });
+      if(document.getElementById("m3State")) document.getElementById("m3State").textContent = `Heim Metron Shells (κ_dim=${aVal.toFixed(2)})`;
+      if(document.getElementById("m3Mass")) document.getElementById("m3Mass").textContent = `R⁶/R¹² Eigenmode · ω_56=${bVal.toFixed(2)}`;
+    }
+  }
+};
+
+window.resetRegimes15_17 = function(){
+  anyonBraidState.exchanges = 1;
+  anyonBraidState.berryPhaseRad = Math.PI / 5;
+  const sA = document.getElementById("sReg15A");
+  const sB = document.getElementById("sReg15B");
+  if(sA) sA.value = "1.00";
+  if(sB) sB.value = "1.15";
+  rebuildAnyonBraidMesh(1.0, 1.15);
+  window.updateRegimes15_17();
+};
+
+window.tickRegimes15_17 = function(dt, elapsed){
+  if(!gAnyonBraid) initRegimes15_17();
+  if(typeof mode3D === "undefined") return;
+  const spin = parseFloat(document.getElementById("sReg15B")?.value || "1.15") || 1.15;
+  if(mode3D === "z" && gAnyonBraid && gAnyonBraid.visible){
+    gAnyonBraid.rotation.y = elapsed * 0.35 * spin;
+  } else if(mode3D === "q" && gAcousticVortex && gAcousticVortex.visible){
+    gAcousticVortex.rotation.y = -elapsed * 0.55 * spin;
+    if(acousticState.phononPts){
+      const pos = acousticState.phononPts.geometry.attributes.position.array;
+      const count = pos.length / 3;
+      for(let i = 0; i < count; i++){
+        const isOut = (i & 1) === 0;
+        const baseR = isOut ? (1.05 + ((i * 0.14 + elapsed * 0.45 * spin) % 2.1)) : (0.92 - ((i * 0.07 + elapsed * 0.35 * spin) % 0.65));
+        const ang = (i / count) * Math.PI * 8 + elapsed * (isOut ? 1.1 : -1.8) * spin;
+        pos[i * 3] = baseR * Math.cos(ang);
+        pos[i * 3 + 2] = baseR * Math.sin(ang);
+      }
+      acousticState.phononPts.geometry.attributes.position.needsUpdate = true;
+    }
+  } else if(mode3D === "r" && gHeimMetron && gHeimMetron.visible){
+    heimMetronState.shells.forEach((sh, idx) => {
+      const sgn = (idx % 2 === 0) ? 1 : -1;
+      sh.rotation.y = elapsed * 0.25 * (idx + 1) * 0.35 * sgn * spin;
+      sh.rotation.x = elapsed * 0.18 * sgn;
+    });
+    if(heimMetronState.axes){
+      heimMetronState.axes.rotation.z = elapsed * 0.6 * spin;
+    }
+  }
 };

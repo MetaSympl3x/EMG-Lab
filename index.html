@@ -16,7 +16,13 @@
 <meta name="twitter:image" content="https://raw.githubusercontent.com/MetaSympl3x/EMG-Lab/main/preview.png"/>
 <meta name="twitter:title" content="EMG Metronic Lab"/>
 <meta name="twitter:description" content="7-Tier EMG Audit · Live Visual Trajectories · Full Python Harness in Browser (Pyodide)"/>
-<title>EMG Metronic Lab — 7-Tier Audit · Live Trajectories · Full Harness</title>
+<title>EMG Metronic Lab — 7-Tier Audit · Live Trajectories · Full Harness (v3)</title>
+<script type="module" src="engine-webgpu-tsl.js"></script>
+<script src="webgpu-compute-v3.js" defer></script>
+<script src="engine-3d-v3.js" defer></script>
+<script src="advanced-fx-v3.js" defer></script>
+<script src="labs-v3.js" defer></script>
+<script src="worker-client-v3.js" defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
@@ -446,7 +452,7 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
         <div class="lab-right">
           <span class="strat-pill strat-emp">INTERACTIVE LAB CHALLENGES</span>
           <div class="help">Complete hands-on physics, sheaf cohomology, quantum algorithm, and field-particle challenges across the 8 labs. Progress updates automatically as you discover the target states!</div>
-          <div class="metric"><span>Completed Challenges</span><b class="e" id="chalTotalMetric">0 / 7</b></div>
+          <div class="metric"><span>Completed Challenges</span><b class="e" id="chalTotalMetric">0 / 8</b></div>
           <button type="button" class="danger" onclick="resetChallenges()">Reset Challenge Progress</button>
           <div class="note-box">
             <b>How it works:</b> Clicking <b>"Go to Lab"</b> on any challenge takes you straight to the relevant interactive simulator. Once your parameter choices satisfy the physical or mathematical criterion, the badge turns green automatically.
@@ -495,6 +501,7 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
   </div>
   <div class="metric"><span>Pyodide Worker</span><b id="mPy" class="r">offline</b></div>
   <div class="metric"><span>Last job</span><b id="mTime" class="a">—</b></div>
+  <div class="metric"><span>WebGPU / TSL</span><b id="mWebGpuV3" class="c">v3 ready</b></div>
 
   <h2>Metrology &amp; Jobs</h2>
   <div class="ctl">
@@ -751,6 +758,13 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
     <label class="chk-row"><input type="checkbox" id="chkStbn3D" onchange="updateAdvancedVolumeGraphics()" checked/> STBN-style temporal volume jitter</label>
     <label class="chk-row"><input type="checkbox" id="chkLensFx3D" onchange="updatePostFX3D()" checked/> Optical lens polish (vignette &amp; micro-dispersion)</label>
     <label class="chk-row"><input type="checkbox" id="chkSharpen3D" onchange="updatePostFX3D()" checked/> Contrast-adaptive micro-sharpen (CAS)</label>
+    <div class="ctl" style="margin-top:2px">
+      <label>Tone Mapping Operator</label>
+      <select id="selToneMode3D" onchange="window.emgWebGPU?.tslContext?.setToneMappingMode?.(this.value)">
+        <option value="agx" selected>AgX Highlight Rolloff</option>
+        <option value="neutral">Khronos PBR Neutral</option>
+      </select>
+    </div>
     <div class="grid2">
       <div class="ctl"><label>Strength <output id="vBloomStr">0.34</output></label><input type="range" id="sBloomStr" min="0" max="150" value="34" oninput="updatePostFX3D()"/></div>
       <div class="ctl"><label>Radius <output id="vBloomRad">0.42</output></label><input type="range" id="sBloomRad" min="0" max="120" value="42" oninput="updatePostFX3D()"/></div>

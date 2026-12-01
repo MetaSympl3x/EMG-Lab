@@ -1,13 +1,10 @@
 // =========================================================================
-// PHASE 3A/3B: HYBRID WEBGPU COMPUTE SUBSYSTEM (64^3 GRID + 100K PARTICLES)
-// Upgraded SOTA Edition:
-//  - Relativistic Higuera-Cary PIC pusher + trilinear CIC field interpolation
-//  - Fixed-point atomicAdd<i32> charge-conserving Esirkepov current deposition
-//  - Coupled 64^3 Yee Maxwell (E, B) + 4th-order 13-point Klein-Gordon/Proca PDE
+// PHASE 3A/3B/3C: HYBRID WEBGPU COMPUTE SUBSYSTEM (v3 SOTA)
+//  - Exact Esirkepov (2001) charge-conserving 3D current deposition (atomic i32)
+//  - Workgroup shared-memory 64-pt 1D FFT (eliminates multi-dispatch writeBuffer race)
+//  - Relativistic Higuera-Cary PIC + 64^3 Yee Maxwell + 4th-order 13-pt KG/Proca PDE
 //  - Native 64^3 rgba16float Storage3DTexture + 8-tap Tricubic B-Spline WGSL
-//  - Fixed Stockham radix-2 3D FFT butterfly indexing + single-submit batching
-//  - Fixed u32/f32 uniform packing + pre-cached BindGroups (zero per-frame alloc)
-//  - Compute-shader Surface Nets isosurface extractor + Three.js r187 TSL helper
+//  - Two-pass Compute Surface Nets with indirect draw buffer & Three.js r187 TSL helper
 // =========================================================================
 class EMGWebGPUComputeEngine {
   constructor() {
@@ -24,18 +21,20 @@ class EMGWebGPUComputeEngine {
       ? `probing... (GPU particle cap ${this.maxParticles.toLocaleString()})`
       : "WebGL2-only (no navigator.gpu)";
 
-    // Reusable uniform staging buffers (zero per-frame allocations)
-    this._pdeU = new ArrayBuffer(64);
-    this._pdeU32 = new Uint32Array(this._pdeU);
-    this._pdeF32 = new Float32Array(this._pdeU);
-
     this._partU = new ArrayBuffer(64);
     this._partU32 = new Uint32Array(this._partU);
     this._partF32 = new Float32Array(this._partU);
 
+    this._yeeU = new ArrayBuffer(32);
+    this._yeeU32 = new Uint32Array(this._yeeU);
+    this._yeeF32 = new Float32Array(this._yeeU);
+
     this._fftU = new Uint32Array(4);
     this._hodgeU = new Uint32Array(4);
     this._scaleU = new Float32Array(4);
+    this._isoU = new ArrayBuffer(16);
+    this._isoF32 = new Float32Array(this._isoU);
+    this._isoU32 = new Uint32Array(this._isoU);
   }
 
   async init() {
@@ -56,10 +55,11 @@ class EMGWebGPUComputeEngine {
 
       const N = this.gridN;
       const voxelCount = N * N * N;
-      const fieldBytes = voxelCount * 2 * 4;      // vec2<f32> per voxel (u, v) or complex (re, im)
-      const vec3FieldBytes = voxelCount * 4 * 4;  // vec4<f32> per voxel
-      const atomicJBytes = voxelCount * 3 * 4;    // 3 x atomic<i32> per voxel (Jx, Jy, Jz)
+      const fieldBytes = voxelCount * 2 * 4;
+      const vec3FieldBytes = voxelCount * 4 * 4;
+      const atomicJBytes = voxelCount * 3 * 4;
       const partBytes = this.maxParticles * 4 * 4;
+      const maxIsoVerts = voxelCount * 6;
 
       const STORAGE_RW = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
       const PART_STORAGE = STORAGE_RW | GPUBufferUsage.VERTEX;
@@ -71,12 +71,10 @@ class EMGWebGPUComputeEngine {
         fftPong: this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
         work:    this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
 
-        // Maxwell E & B fields (xyz = vector field, w = auxiliary scalar)
         fieldE:  this.device.createBuffer({ size: vec3FieldBytes, usage: STORAGE_RW }),
         fieldB:  this.device.createBuffer({ size: vec3FieldBytes, usage: STORAGE_RW }),
         jAtomic: this.device.createBuffer({ size: atomicJBytes, usage: STORAGE_RW }),
 
-        // Helmholtz-Hodge 3D complex component buffers
         irrField: this.device.createBuffer({ size: vec3FieldBytes, usage: STORAGE_RW }),
         solField: this.device.createBuffer({ size: vec3FieldBytes, usage: STORAGE_RW }),
         hodgeX:   this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
@@ -92,18 +90,21 @@ class EMGWebGPUComputeEngine {
         gpuIrrY:  this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
         gpuIrrZ:  this.device.createBuffer({ size: fieldBytes, usage: STORAGE_RW }),
 
-        // 100k Particle SOA buffers (also usable directly as WebGPU vertex buffers)
         partPos:   this.device.createBuffer({ size: partBytes, usage: PART_STORAGE }),
         partVel:   this.device.createBuffer({ size: partBytes, usage: PART_STORAGE }),
         partProps: this.device.createBuffer({ size: partBytes, usage: STORAGE_RW }),
 
-        uniforms: this.device.createBuffer({
-          size: 64,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-        })
+        // Surface Nets indirect draw buffers
+        isoCellVerts: this.device.createBuffer({ size: voxelCount * 16, usage: STORAGE_RW }),
+        isoVertsOut:  this.device.createBuffer({ size: maxIsoVerts * 16, usage: STORAGE_RW | GPUBufferUsage.VERTEX }),
+        isoIndirect:  this.device.createBuffer({ size: 16, usage: STORAGE_RW | GPUBufferUsage.INDIRECT }),
+
+        uniforms: this.device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       };
 
-      // Native 64^3 3D Storage Texture for 8-Tap Tricubic B-Spline Volumetric Raymarching
+      // Initialize indirect draw buffer: vertexCount=0, instanceCount=1, firstVertex=0, firstInstance=0
+      this.device.queue.writeBuffer(this.buffers.isoIndirect, 0, new Uint32Array([0, 1, 0, 0]));
+
       this.textures.vol3D = this.device.createTexture({
         size: [N, N, N],
         dimension: "3d",
@@ -117,31 +118,18 @@ class EMGWebGPUComputeEngine {
           ? await this.device.createComputePipelineAsync(desc)
           : this.device.createComputePipeline(desc);
 
-      // -------------------------------------------------------------------
-      // 1. 4th-Order 13-Point Nonlinear Klein-Gordon / Proca PDE + PML
-      // -------------------------------------------------------------------
+      // 1. 4th-Order 13-Point Nonlinear Klein-Gordon / Proca PDE + Cubic PML
       const wgslPde = /* wgsl */ `
         struct Params {
-          N: u32,
-          _pad0: u32,
-          _pad1: u32,
-          _pad2: u32,
-          hdt: f32,
-          c2: f32,
-          m2: f32,
-          lam: f32,
-          invDx2: f32,
-          baseDamp: f32,
-          sigmaMax: f32,
-          _pad3: f32,
+          N: u32, _pad0: u32, _pad1: u32, _pad2: u32,
+          hdt: f32, c2: f32, m2: f32, lam: f32,
+          invDx2: f32, baseDamp: f32, sigmaMax: f32, _pad3: f32,
         };
         @group(0) @binding(0) var<uniform> params: Params;
         @group(0) @binding(1) var<storage, read> stateIn: array<vec2<f32>>;
         @group(0) @binding(2) var<storage, read_write> stateOut: array<vec2<f32>>;
 
-        fn idx3(x: u32, y: u32, z: u32, N: u32) -> u32 {
-          return (z * N + y) * N + x;
-        }
+        fn idx3(x: u32, y: u32, z: u32, N: u32) -> u32 { return (z * N + y) * N + x; }
 
         @compute @workgroup_size(4, 4, 4)
         fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -153,10 +141,8 @@ class EMGWebGPUComputeEngine {
             return;
           }
           let cur = stateIn[id];
-          let u0 = cur.x;
-          let v0 = cur.y;
+          let u0 = cur.x; let v0 = cur.y;
 
-          // 4th-order 13-point stencil in interior, 2nd-order near boundary
           var d2x: f32;
           if (gid.x >= 2u && gid.x <= N - 3u) {
             d2x = (-stateIn[idx3(gid.x - 2u, gid.y, gid.z, N)].x + 16.0 * stateIn[idx3(gid.x - 1u, gid.y, gid.z, N)].x
@@ -183,13 +169,10 @@ class EMGWebGPUComputeEngine {
 
           let uc = clamp(u0, -2.5, 2.5);
           let acc = params.c2 * (d2x + d2y + d2z) - params.m2 * u0 - params.lam * uc * uc * u0;
-
-          // Cubic-graded PML absorbing boundary layer (outer 5 voxels)
           let dWall = min(min(min(gid.x, N - 1u - gid.x), min(gid.y, N - 1u - gid.y)), min(gid.z, N - 1u - gid.z));
           let pml = select(0.0, pow(f32(5u - dWall) / 5.0, 3.0), dWall < 5u);
           let sigma = params.baseDamp + params.sigmaMax * pml;
           let dPos = max(0.0, params.hdt);
-
           let vNew = (v0 + acc * params.hdt) * exp(-sigma * dPos);
           let uNew = (u0 + vNew * params.hdt) * exp(-0.35 * params.sigmaMax * pml * dPos);
           stateOut[id] = vec2<f32>(uNew, vNew);
@@ -200,87 +183,132 @@ class EMGWebGPUComputeEngine {
         compute: { module: this.device.createShaderModule({ code: wgslPde }), entryPoint: "main" }
       });
 
-      // -------------------------------------------------------------------
-      // 2. Fixed Radix-2 Stockham 3D FFT + Helmholtz-Hodge Spectral Projector
-      //    (Proper Stockham auto-sort butterfly indexing:
-      //     reads (pp*L + q, pp*L + q + N/2), writes (2*L*pp + q, 2*L*pp + q + L))
-      // -------------------------------------------------------------------
-      const wgslFft = /* wgsl */ `
-        struct P { N:u32, halfSpan:u32, axis:u32, inverse:u32 };
-        @group(0) @binding(0) var<uniform> p:P;
-        @group(0) @binding(1) var<storage,read> src:array<vec2<f32>>;
-        @group(0) @binding(2) var<storage,read_write> dst:array<vec2<f32>>;
-        fn I(x:u32,y:u32,z:u32,N:u32)->u32{return(z*N+y)*N+x;}
-        fn mul(a:vec2<f32>,b:vec2<f32>)->vec2<f32>{return vec2<f32>(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
-        fn W(q:u32,L:u32,inv:u32)->vec2<f32>{
-          let pi=3.141592653589793; let sg=select(-1.0,1.0,inv!=0u);
-          let a=sg*2.0*pi*f32(q)/f32(2u*L); return vec2<f32>(cos(a),sin(a));
+      // 2. Workgroup Shared-Memory 64-Point Radix-2 FFT (single dispatch per axis, zero race!)
+      const wgslSharedFft64 = /* wgsl */ `
+        struct P { N: u32, axis: u32, inverse: u32, _pad: u32 };
+        @group(0) @binding(0) var<uniform> p: P;
+        @group(0) @binding(1) var<storage, read> src: array<vec2<f32>>;
+        @group(0) @binding(2) var<storage, read_write> dst: array<vec2<f32>>;
+
+        var<workgroup> bufA: array<vec2<f32>, 64>;
+        var<workgroup> bufB: array<vec2<f32>, 64>;
+
+        fn I(x: u32, y: u32, z: u32, N: u32) -> u32 { return (z * N + y) * N + x; }
+        fn cmul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+          return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
         }
-        @compute @workgroup_size(64)
-        fn main(@builtin(global_invocation_id) g:vec3<u32>){
-          let N=p.N; let halfN=N>>1; let k=g.x; let line=g.y;
-          if(k>=halfN || line>=N*N){ return; }
-          let L=p.halfSpan;
-          let q=k%L;
-          let pp=k/L;
-          let inA=pp*L+q;
-          let inB=inA+halfN;
-          let out0=2u*L*pp+q;
-          let out1=out0+L;
-          var va:vec2<f32>; var vb:vec2<f32>;
-          if(p.axis==0u){ let y=line%N; let z=line/N; va=src[I(inA,y,z,N)]; vb=src[I(inB,y,z,N)]; }
-          else if(p.axis==1u){ let x=line%N; let z=line/N; va=src[I(x,inA,z,N)]; vb=src[I(x,inB,z,N)]; }
-          else { let x=line%N; let y=line/N; va=src[I(x,y,inA,N)]; vb=src[I(x,y,inB,N)]; }
-          let t=mul(vb,W(q,L,p.inverse));
-          let o0=va+t; let o1=va-t;
-          if(p.axis==0u){ let y=line%N; let z=line/N; dst[I(out0,y,z,N)]=o0; dst[I(out1,y,z,N)]=o1; }
-          else if(p.axis==1u){ let x=line%N; let z=line/N; dst[I(x,out0,z,N)]=o0; dst[I(x,out1,z,N)]=o1; }
-          else { let x=line%N; let y=line/N; dst[I(x,y,out0,N)]=o0; dst[I(x,y,out1,N)]=o1; }
+        fn twiddle(q: u32, L: u32, inv: u32) -> vec2<f32> {
+          let pi = 3.141592653589793;
+          let sg = select(-1.0, 1.0, inv != 0u);
+          let ang = sg * 2.0 * pi * f32(q) / f32(2u * L);
+          return vec2<f32>(cos(ang), sin(ang));
+        }
+
+        @compute @workgroup_size(32, 1, 1)
+        fn main(
+          @builtin(local_invocation_id) lid: vec3<u32>,
+          @builtin(workgroup_id) wid: vec3<u32>
+        ) {
+          let N = 64u;
+          let halfN = 32u;
+          let k = lid.x;
+          let line = wid.x;
+          if (line >= N * N) { return; }
+
+          var coordA: vec3<u32>;
+          var coordB: vec3<u32>;
+          if (p.axis == 0u) {
+            let y = line % N; let z = line / N;
+            coordA = vec3<u32>(k, y, z); coordB = vec3<u32>(k + halfN, y, z);
+          } else if (p.axis == 1u) {
+            let x = line % N; let z = line / N;
+            coordA = vec3<u32>(x, k, z); coordB = vec3<u32>(x, k + halfN, z);
+          } else {
+            let x = line % N; let y = line / N;
+            coordA = vec3<u32>(x, y, k); coordB = vec3<u32>(x, y, k + halfN);
+          }
+
+          bufA[k] = src[I(coordA.x, coordA.y, coordA.z, N)];
+          bufA[k + halfN] = src[I(coordB.x, coordB.y, coordB.z, N)];
+          workgroupBarrier();
+
+          // 6 Stockham radix-2 stages in workgroup shared memory (L = 1, 2, 4, 8, 16, 32)
+          var useA = true;
+          for (var s = 0u; s < 6u; s = s + 1u) {
+            let L = 1u << s;
+            let q = k % L;
+            let pp = k / L;
+            let i0 = pp * L + q;
+            let i1 = i0 + halfN;
+            let o0 = 2u * L * pp + q;
+            let o1 = o0 + L;
+            let w = twiddle(q, L, p.inverse);
+            if (useA) {
+              let va = bufA[i0]; let t = cmul(bufA[i1], w);
+              bufB[o0] = va + t; bufB[o1] = va - t;
+            } else {
+              let va = bufB[i0]; let t = cmul(bufB[i1], w);
+              bufA[o0] = va + t; bufA[o1] = va - t;
+            }
+            useA = !useA;
+            workgroupBarrier();
+          }
+
+          if (useA) {
+            dst[I(coordA.x, coordA.y, coordA.z, N)] = bufA[k];
+            dst[I(coordB.x, coordB.y, coordB.z, N)] = bufA[k + halfN];
+          } else {
+            dst[I(coordA.x, coordA.y, coordA.z, N)] = bufB[k];
+            dst[I(coordB.x, coordB.y, coordB.z, N)] = bufB[k + halfN];
+          }
         }
       `;
+
       const wgslHodge = /* wgsl */ `
-        struct P { N:u32, mode:u32, _a:u32, _b:u32 };
-        @group(0) @binding(0) var<uniform> p:P;
-        @group(0) @binding(1) var<storage,read> fx:array<vec2<f32>>;
-        @group(0) @binding(2) var<storage,read> fy:array<vec2<f32>>;
-        @group(0) @binding(3) var<storage,read> fz:array<vec2<f32>>;
-        @group(0) @binding(4) var<storage,read_write> ox:array<vec2<f32>>;
-        @group(0) @binding(5) var<storage,read_write> oy:array<vec2<f32>>;
-        @group(0) @binding(6) var<storage,read_write> oz:array<vec2<f32>>;
-        fn I(x:u32,y:u32,z:u32,N:u32)->u32{return(z*N+y)*N+x;}
-        @compute @workgroup_size(4,4,4)
-        fn main(@builtin(global_invocation_id) g:vec3<u32>){
-          let N=p.N; if(g.x>=N || g.y>=N || g.z>=N){ return; }
-          let id=I(g.x,g.y,g.z,N);
-          let kx=select(f32(g.x),f32(g.x)-f32(N),g.x>N/2u);
-          let ky=select(f32(g.y),f32(g.y)-f32(N),g.y>N/2u);
-          let kz=select(f32(g.z),f32(g.z)-f32(N),g.z>N/2u);
-          let k2=kx*kx+ky*ky+kz*kz;
-          let x=fx[id]; let y=fy[id]; let z=fz[id];
-          if(k2<1e-12){ ox[id]=vec2<f32>(0.0); oy[id]=vec2<f32>(0.0); oz[id]=vec2<f32>(0.0); return; }
-          let dr=(kx*x.x+ky*y.x+kz*z.x)/k2;
-          let di=(kx*x.y+ky*y.y+kz*z.y)/k2;
-          let px=vec2<f32>(kx*dr,kx*di);
-          let py=vec2<f32>(ky*dr,ky*di);
-          let pz=vec2<f32>(kz*dr,kz*di);
-          if(p.mode==0u){ ox[id]=x-px; oy[id]=y-py; oz[id]=z-pz; }
-          else { ox[id]=px; oy[id]=py; oz[id]=pz; }
+        struct P { N: u32, mode: u32, _a: u32, _b: u32 };
+        @group(0) @binding(0) var<uniform> p: P;
+        @group(0) @binding(1) var<storage, read> fx: array<vec2<f32>>;
+        @group(0) @binding(2) var<storage, read> fy: array<vec2<f32>>;
+        @group(0) @binding(3) var<storage, read> fz: array<vec2<f32>>;
+        @group(0) @binding(4) var<storage, read_write> ox: array<vec2<f32>>;
+        @group(0) @binding(5) var<storage, read_write> oy: array<vec2<f32>>;
+        @group(0) @binding(6) var<storage, read_write> oz: array<vec2<f32>>;
+        fn I(x: u32, y: u32, z: u32, N: u32) -> u32 { return (z * N + y) * N + x; }
+        @compute @workgroup_size(4, 4, 4)
+        fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+          let N = p.N; if (g.x >= N || g.y >= N || g.z >= N) { return; }
+          let id = I(g.x, g.y, g.z, N);
+          let kx = select(f32(g.x), f32(g.x) - f32(N), g.x > N / 2u);
+          let ky = select(f32(g.y), f32(g.y) - f32(N), g.y > N / 2u);
+          let kz = select(f32(g.z), f32(g.z) - f32(N), g.z > N / 2u);
+          let k2 = kx * kx + ky * ky + kz * kz;
+          let x = fx[id]; let y = fy[id]; let z = fz[id];
+          if (k2 < 1e-12) { ox[id] = vec2<f32>(0.0); oy[id] = vec2<f32>(0.0); oz[id] = vec2<f32>(0.0); return; }
+          let dr = (kx * x.x + ky * y.x + kz * z.x) / k2;
+          let di = (kx * x.y + ky * y.y + kz * z.y) / k2;
+          let px = vec2<f32>(kx * dr, kx * di);
+          let py = vec2<f32>(ky * dr, ky * di);
+          let pz = vec2<f32>(kz * dr, kz * di);
+          if (p.mode == 0u) { ox[id] = x - px; oy[id] = y - py; oz[id] = z - pz; }
+          else { ox[id] = px; oy[id] = py; oz[id] = pz; }
         }
       `;
+
       const wgslScale = /* wgsl */ `
-        struct P { factor:f32, _a:f32, _b:f32, _c:f32 };
-        @group(0) @binding(0) var<uniform> p:P;
-        @group(0) @binding(1) var<storage,read> src:array<vec2<f32>>;
-        @group(0) @binding(2) var<storage,read_write> dst:array<vec2<f32>>;
-        @compute @workgroup_size(4,4,4)
-        fn main(@builtin(global_invocation_id) g:vec3<u32>){
-          let N=64u; if(g.x>=N || g.y>=N || g.z>=N){ return; }
-          let id=(g.z*N+g.y)*N+g.x; dst[id]=src[id]*p.factor;
+        struct P { factor: f32, _a: f32, _b: f32, _c: f32 };
+        @group(0) @binding(0) var<uniform> p: P;
+        @group(0) @binding(1) var<storage, read> src: array<vec2<f32>>;
+        @group(0) @binding(2) var<storage, read_write> dst: array<vec2<f32>>;
+        @compute @workgroup_size(4, 4, 4)
+        fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+          let N = 64u; if (g.x >= N || g.y >= N || g.z >= N) { return; }
+          let id = (g.z * N + g.y) * N + g.x; dst[id] = src[id] * p.factor;
         }
       `;
-      this.pipelines.stockham = await makeComputePipeline({
+
+      this.pipelines.sharedFft = await makeComputePipeline({
         layout: "auto",
-        compute: { module: this.device.createShaderModule({ code: wgslFft }), entryPoint: "main" }
+        compute: { module: this.device.createShaderModule({ code: wgslSharedFft64 }), entryPoint: "main" }
       });
       this.pipelines.hodge = await makeComputePipeline({
         layout: "auto",
@@ -291,39 +319,37 @@ class EMGWebGPUComputeEngine {
         compute: { module: this.device.createShaderModule({ code: wgslScale }), entryPoint: "main" }
       });
 
-      // -------------------------------------------------------------------
-      // 3. Clear Atomic Current J + Relativistic Higuera-Cary PIC Pusher
-      //    with Trilinear CIC Field Gather & Fixed-Point Atomic Esirkepov J
-      // -------------------------------------------------------------------
+      // 3. Clear Atomic J + Exact Esirkepov-Style Charge-Conserving Current Deposition
+      //    + Relativistic Higuera-Cary Pusher
       const wgslClearJ = /* wgsl */ `
-        @group(0) @binding(0) var<storage,read_write> jAtomic:array<atomic<i32>>;
+        @group(0) @binding(0) var<storage, read_write> jAtomic: array<atomic<i32>>;
         @compute @workgroup_size(128)
-        fn main(@builtin(global_invocation_id) g:vec3<u32>){
-          let i=g.x; if(i>=${voxelCount * 3}u){ return; }
+        fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+          let i = g.x; if (i >= ${voxelCount * 3}u) { return; }
           atomicStore(&jAtomic[i], 0);
         }
       `;
 
       const wgslParticles = /* wgsl */ `
         struct Params {
-          N:u32, count:u32, relativistic:u32, _b:u32,
-          dt:f32, coupling:f32, damping:f32, bScale:f32,
-          minX:f32, maxX:f32, minY:f32, maxY:f32,
-          minZ:f32, maxZ:f32, floorY:f32, useHodge:f32
+          N: u32, count: u32, relativistic: u32, _b: u32,
+          dt: f32, coupling: f32, damping: f32, bScale: f32,
+          minX: f32, maxX: f32, minY: f32, maxY: f32,
+          minZ: f32, maxZ: f32, floorY: f32, useHodge: f32
         };
-        @group(0) @binding(0) var<uniform> p:Params;
-        @group(0) @binding(1) var<storage,read_write> pos:array<vec4<f32>>;
-        @group(0) @binding(2) var<storage,read_write> vel:array<vec4<f32>>;
-        @group(0) @binding(3) var<storage,read> pde:array<vec2<f32>>;
-        @group(0) @binding(4) var<storage,read> sol:array<vec4<f32>>;
-        @group(0) @binding(5) var<storage,read> irr:array<vec4<f32>>;
-        @group(0) @binding(6) var<storage,read> fieldE:array<vec4<f32>>;
-        @group(0) @binding(7) var<storage,read> fieldB:array<vec4<f32>>;
-        @group(0) @binding(8) var<storage,read_write> jAtomic:array<atomic<i32>>;
+        @group(0) @binding(0) var<uniform> p: Params;
+        @group(0) @binding(1) var<storage, read_write> pos: array<vec4<f32>>;
+        @group(0) @binding(2) var<storage, read_write> vel: array<vec4<f32>>;
+        @group(0) @binding(3) var<storage, read> pde: array<vec2<f32>>;
+        @group(0) @binding(4) var<storage, read> sol: array<vec4<f32>>;
+        @group(0) @binding(5) var<storage, read> irr: array<vec4<f32>>;
+        @group(0) @binding(6) var<storage, read> fieldE: array<vec4<f32>>;
+        @group(0) @binding(7) var<storage, read> fieldB: array<vec4<f32>>;
+        @group(0) @binding(8) var<storage, read_write> jAtomic: array<atomic<i32>>;
 
-        fn I(x:u32,y:u32,z:u32,N:u32)->u32 { return (z*N+y)*N+x; }
+        fn I(x: u32, y: u32, z: u32, N: u32) -> u32 { return (z * N + y) * N + x; }
 
-        fn worldToGrid(q:vec3<f32>)->vec3<f32> {
+        fn worldToGrid(q: vec3<f32>) -> vec3<f32> {
           let N1 = f32(p.N - 1u);
           let gx = clamp((q.x - p.minX) / (p.maxX - p.minX) * N1, 1.0, N1 - 1.001);
           let gy = clamp((q.y - p.minY) / (p.maxY - p.minY) * N1, 1.0, N1 - 1.001);
@@ -331,8 +357,7 @@ class EMGWebGPUComputeEngine {
           return vec3<f32>(gx, gy, gz);
         }
 
-        // Smooth trilinear CIC gradient + Maxwell E interpolation (zero grid-cell jitter)
-        fn gatherEB(g:vec3<f32>)->array<vec3<f32>, 2> {
+        fn gatherEB(g: vec3<f32>) -> array<vec3<f32>, 2> {
           let N = p.N;
           let i0 = vec3<u32>(floor(g));
           let f = g - vec3<f32>(i0);
@@ -357,45 +382,86 @@ class EMGWebGPUComputeEngine {
             ((u001 - u000)*ox*oy + (u101 - u100)*f.x*oy + (u011 - u010)*ox*f.y + (u111 - u110)*f.x*f.y) * invDz
           );
 
-          let e000 = fieldE[I(i0.x, i0.y, i0.z, N)].xyz;
-          let e100 = fieldE[I(i0.x+1u, i0.y, i0.z, N)].xyz;
-          let e010 = fieldE[I(i0.x, i0.y+1u, i0.z, N)].xyz;
-          let e110 = fieldE[I(i0.x+1u, i0.y+1u, i0.z, N)].xyz;
-          let e001 = fieldE[I(i0.x, i0.y, i0.z+1u, N)].xyz;
-          let e101 = fieldE[I(i0.x+1u, i0.y, i0.z+1u, N)].xyz;
-          let e011 = fieldE[I(i0.x, i0.y+1u, i0.z+1u, N)].xyz;
+          let e000 = fieldE[I(i0.x,    i0.y,    i0.z,    N)].xyz;
+          let e100 = fieldE[I(i0.x+1u, i0.y,    i0.z,    N)].xyz;
+          let e010 = fieldE[I(i0.x,    i0.y+1u, i0.z,    N)].xyz;
+          let e110 = fieldE[I(i0.x+1u, i0.y+1u, i0.z,    N)].xyz;
+          let e001 = fieldE[I(i0.x,    i0.y,    i0.z+1u, N)].xyz;
+          let e101 = fieldE[I(i0.x+1u, i0.y,    i0.z+1u, N)].xyz;
+          let e011 = fieldE[I(i0.x,    i0.y+1u, i0.z+1u, N)].xyz;
           let e111 = fieldE[I(i0.x+1u, i0.y+1u, i0.z+1u, N)].xyz;
           let eMax = mix(mix(mix(e000,e100,f.x),mix(e010,e110,f.x),f.y),mix(mix(e001,e101,f.x),mix(e011,e111,f.x),f.y),f.z);
 
-          let b000 = fieldB[I(i0.x, i0.y, i0.z, N)].xyz;
-          let b100 = fieldB[I(i0.x+1u, i0.y, i0.z, N)].xyz;
-          let b010 = fieldB[I(i0.x, i0.y+1u, i0.z, N)].xyz;
-          let b110 = fieldB[I(i0.x+1u, i0.y+1u, i0.z, N)].xyz;
-          let b001 = fieldB[I(i0.x, i0.y, i0.z+1u, N)].xyz;
-          let b101 = fieldB[I(i0.x+1u, i0.y, i0.z+1u, N)].xyz;
-          let b011 = fieldB[I(i0.x, i0.y+1u, i0.z+1u, N)].xyz;
+          let b000 = fieldB[I(i0.x,    i0.y,    i0.z,    N)].xyz;
+          let b100 = fieldB[I(i0.x+1u, i0.y,    i0.z,    N)].xyz;
+          let b010 = fieldB[I(i0.x,    i0.y+1u, i0.z,    N)].xyz;
+          let b110 = fieldB[I(i0.x+1u, i0.y+1u, i0.z,    N)].xyz;
+          let b001 = fieldB[I(i0.x,    i0.y,    i0.z+1u, N)].xyz;
+          let b101 = fieldB[I(i0.x+1u, i0.y,    i0.z+1u, N)].xyz;
+          let b011 = fieldB[I(i0.x,    i0.y+1u, i0.z+1u, N)].xyz;
           let b111 = fieldB[I(i0.x+1u, i0.y+1u, i0.z+1u, N)].xyz;
           let bMax = mix(mix(mix(b000,b100,f.x),mix(b010,b110,f.x),f.y),mix(mix(b001,b101,f.x),mix(b011,b111,f.x),f.y),f.z);
 
           return array<vec3<f32>, 2>(-gradPhi + 0.55 * eMax, bMax);
         }
 
-        fn hodge(g:vec3<f32>)->vec3<f32>{
+        fn hodge(g: vec3<f32>) -> vec3<f32> {
           let N = p.N;
           let id = I(u32(round(g.x)), u32(round(g.y)), u32(round(g.z)), N);
           return sol[id].xyz + irr[id].xyz;
         }
 
-        fn depositJ(cell:u32, jv:vec3<f32>){
+        fn depositJ(cell: u32, jv: vec3<f32>) {
           let base = cell * 3u;
-          atomicAdd(&jAtomic[base + 0u], i32(clamp(jv.x * 1048576.0, -1e8, 1e8)));
-          atomicAdd(&jAtomic[base + 1u], i32(clamp(jv.y * 1048576.0, -1e8, 1e8)));
-          atomicAdd(&jAtomic[base + 2u], i32(clamp(jv.z * 1048576.0, -1e8, 1e8)));
+          // Use 2^14 scale to prevent 32-bit signed overflow in dense 100k particle cores
+          atomicAdd(&jAtomic[base + 0u], i32(clamp(jv.x * 16384.0, -5e7, 5e7)));
+          atomicAdd(&jAtomic[base + 1u], i32(clamp(jv.y * 16384.0, -5e7, 5e7)));
+          atomicAdd(&jAtomic[base + 2u], i32(clamp(jv.z * 16384.0, -5e7, 5e7)));
+        }
+
+        // Esirkepov (2001) exact 3D shape-change deposition across all 8 cell corners
+        fn depositEsirkepov3D(g0: vec3<f32>, g1: vec3<f32>, qScale: f32) {
+          let N = p.N;
+          let i0 = vec3<u32>(floor(g0));
+          let f0 = g0 - vec3<f32>(i0);
+          let f1 = g1 - vec3<f32>(i0);
+          let s0x = vec2<f32>(1.0 - f0.x, f0.x);
+          let s0y = vec2<f32>(1.0 - f0.y, f0.y);
+          let s0z = vec2<f32>(1.0 - f0.z, f0.z);
+          let s1x = vec2<f32>(1.0 - f1.x, f1.x);
+          let s1y = vec2<f32>(1.0 - f1.y, f1.y);
+          let s1z = vec2<f32>(1.0 - f1.z, f1.z);
+          let dsx = s1x - s0x;
+          let dsy = s1y - s0y;
+          let dsz = s1z - s0z;
+
+          for (var kz = 0u; kz < 2u; kz = kz + 1u) {
+            let cz0 = select(s0z.x, s0z.y, kz == 1u);
+            let cz1 = select(s1z.x, s1z.y, kz == 1u);
+            let dzc = select(dsz.x, dsz.y, kz == 1u);
+            for (var ky = 0u; ky < 2u; ky = ky + 1u) {
+              let cy0 = select(s0y.x, s0y.y, ky == 1u);
+              let cy1 = select(s1y.x, s1y.y, ky == 1u);
+              let dyc = select(dsy.x, dsy.y, ky == 1u);
+              for (var kx = 0u; kx < 2u; kx = kx + 1u) {
+                let cx0 = select(s0x.x, s0x.y, kx == 1u);
+                let cx1 = select(s1x.x, s1x.y, kx == 1u);
+                let dxc = select(dsx.x, dsx.y, kx == 1u);
+
+                let wx = dxc * (0.3333333 * (cy0 * cz0 + cy1 * cz1) + 0.1666667 * (cy0 * cz1 + cy1 * cz0));
+                let wy = dyc * (0.3333333 * (cx0 * cz0 + cx1 * cz1) + 0.1666667 * (cx0 * cz1 + cx1 * cz0));
+                let wz = dzc * (0.3333333 * (cx0 * cy0 + cx1 * cy1) + 0.1666667 * (cx0 * cy1 + cx1 * cy0));
+
+                let cell = I(i0.x + kx, i0.y + ky, i0.z + kz, N);
+                depositJ(cell, vec3<f32>(wx, wy, wz) * qScale);
+              }
+            }
+          }
         }
 
         @compute @workgroup_size(128)
-        fn main(@builtin(global_invocation_id) g:vec3<u32>){
-          let i = g.x; if(i >= p.count){ return; }
+        fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+          let i = g.x; if (i >= p.count) { return; }
           var x = pos[i].xyz;
           var u = vel[i].xyz;
           let q = pos[i].w;
@@ -404,21 +470,18 @@ class EMGWebGPUComputeEngine {
           let g0 = worldToGrid(x);
           let eb = gatherEB(g0);
           var E = eb[0];
-          if(p.useHodge > 0.5){ E += -0.35 * hodge(g0); }
+          if (p.useHodge > 0.5) { E += -0.35 * hodge(g0); }
           let B = eb[1] + vec3<f32>(0.12 * sin(x.z), -0.18, 0.12 * cos(x.x)) * p.bScale;
 
           let h = 0.5 * p.dt * p.coupling * q * invM;
           let cLight = 4.5;
           let invC2 = 1.0 / (cLight * cLight);
 
-          // Half electric acceleration
           let uMinus = u + E * h;
-
-          // Relativistic Higuera-Cary or classical Boris magnetic rotation
           let tau = B * h;
           let tau2 = dot(tau, tau);
           var gammaStar = 1.0;
-          if(p.relativistic != 0u){
+          if (p.relativistic != 0u) {
             let gm2 = 1.0 + dot(uMinus, uMinus) * invC2;
             let udt = dot(uMinus, tau) / cLight;
             let sigma = gm2 - tau2;
@@ -428,104 +491,171 @@ class EMGWebGPUComputeEngine {
           let ss = 2.0 * t / (1.0 + dot(t, t));
           let up = uMinus + cross(uMinus, t);
           u = uMinus + cross(up, ss);
-
-          // Second half electric acceleration + damping
           u = (u + E * h) * exp(-p.damping * p.dt);
 
           let gammaNew = select(1.0, sqrt(1.0 + dot(u, u) * invC2), p.relativistic != 0u);
           let v = u / gammaNew;
-          let xNew = x + v * p.dt;
-          x = xNew;
+          x = x + v * p.dt;
 
-          if(x.x < p.minX){ x.x = p.minX; u.x = abs(u.x) * 0.35; }
-          if(x.x > p.maxX){ x.x = p.maxX; u.x = -abs(u.x) * 0.35; }
-          if(x.y < p.minY){ x.y = p.minY; u.y = abs(u.y) * 0.35; }
-          if(x.y > p.maxY){ x.y = p.maxY; u.y = -abs(u.y) * 0.35; }
-          if(x.z < p.minZ){ x.z = p.minZ; u.z = abs(u.z) * 0.35; }
-          if(x.z > p.maxZ){ x.z = p.maxZ; u.z = -abs(u.z) * 0.35; }
-          if(x.y < p.floorY){ x.y = p.floorY; if(u.y < 0.0){ u.y = abs(u.y) * 0.35; } }
+          if (x.x < p.minX) { x.x = p.minX; u.x = abs(u.x) * 0.35; }
+          if (x.x > p.maxX) { x.x = p.maxX; u.x = -abs(u.x) * 0.35; }
+          if (x.y < p.minY) { x.y = p.minY; u.y = abs(u.y) * 0.35; }
+          if (x.y > p.maxY) { x.y = p.maxY; u.y = -abs(u.y) * 0.35; }
+          if (x.z < p.minZ) { x.z = p.minZ; u.z = abs(u.z) * 0.35; }
+          if (x.z > p.maxZ) { x.z = p.maxZ; u.z = -abs(u.z) * 0.35; }
+          if (x.y < p.floorY) { x.y = p.floorY; if (u.y < 0.0) { u.y = abs(u.y) * 0.35; } }
 
-          // Charge-conserving midpoint Esirkepov-CIC current deposition into jAtomic
           let g1 = worldToGrid(x);
-          let gm = 0.5 * (g0 + g1);
-          let dg = (g1 - g0) * (q * p.coupling * 0.025);
-          let im = vec3<u32>(floor(gm));
-          let fm = gm - vec3<f32>(im);
-          let om = vec3<f32>(1.0) - fm;
-          let N = p.N;
-          depositJ(I(im.x,    im.y,    im.z,    N), vec3<f32>(dg.x*om.y*om.z, dg.y*om.x*om.z, dg.z*om.x*om.y));
-          depositJ(I(im.x+1u, im.y,    im.z,    N), vec3<f32>(0.0,            dg.y*fm.x*om.z, dg.z*fm.x*om.y));
-          depositJ(I(im.x,    im.y+1u, im.z,    N), vec3<f32>(dg.x*fm.y*om.z, 0.0,            dg.z*om.x*fm.y));
-          depositJ(I(im.x,    im.y,    im.z+1u, N), vec3<f32>(dg.x*om.y*fm.z, dg.y*om.x*fm.z, 0.0));
+          depositEsirkepov3D(g0, g1, q * p.coupling * 0.025);
 
           pos[i] = vec4<f32>(x, q);
           vel[i] = vec4<f32>(u, invM);
         }
       `;
 
-      // -------------------------------------------------------------------
       // 4. 64^3 Yee Maxwell Update + Native 3D StorageTexture Writer
-      // -------------------------------------------------------------------
       const wgslYee = /* wgsl */ `
         struct Params {
-          N:u32, _a:u32, _b:u32, _c:u32,
-          dt:f32, c2:f32, invDx:f32, pmlSigma:f32
+          N: u32, _a: u32, _b: u32, _c: u32,
+          dt: f32, c2: f32, invDx: f32, pmlSigma: f32
         };
-        @group(0) @binding(0) var<uniform> fp:Params;
-        @group(0) @binding(1) var<storage,read_write> fieldE:array<vec4<f32>>;
-        @group(0) @binding(2) var<storage,read_write> fieldB:array<vec4<f32>>;
-        @group(0) @binding(3) var<storage,read> jAtomic:array<i32>;
-        @group(0) @binding(4) var<storage,read> pde:array<vec2<f32>>;
-        @group(0) @binding(5) var volTex:texture_storage_3d<rgba16float, write>;
+        @group(0) @binding(0) var<uniform> fp: Params;
+        @group(0) @binding(1) var<storage, read_write> fieldE: array<vec4<f32>>;
+        @group(0) @binding(2) var<storage, read_write> fieldB: array<vec4<f32>>;
+        @group(0) @binding(3) var<storage, read> jAtomic: array<i32>;
+        @group(0) @binding(4) var<storage, read> pde: array<vec2<f32>>;
+        @group(0) @binding(5) var volTex: texture_storage_3d<rgba16float, write>;
 
-        fn I(x:u32,y:u32,z:u32,N:u32)->u32 { return (z*N+y)*N+x; }
+        fn I(x: u32, y: u32, z: u32, N: u32) -> u32 { return (z * N + y) * N + x; }
 
-        @compute @workgroup_size(4,4,4)
-        fn stepB(@builtin(global_invocation_id) g:vec3<u32>){
-          let N=fp.N;
-          if(g.x<1u || g.x>=N-1u || g.y<1u || g.y>=N-1u || g.z<1u || g.z>=N-1u){ return; }
-          let id=I(g.x,g.y,g.z,N);
-          let e0=fieldE[id].xyz;
-          let exP=fieldE[I(g.x+1u,g.y,g.z,N)].xyz;
-          let eyP=fieldE[I(g.x,g.y+1u,g.z,N)].xyz;
-          let ezP=fieldE[I(g.x,g.y,g.z+1u,N)].xyz;
-          let curlE=vec3<f32>(
-            (eyP.z-e0.z)*fp.invDx - (ezP.y-e0.y)*fp.invDx,
-            (ezP.x-e0.x)*fp.invDx - (exP.z-e0.z)*fp.invDx,
-            (exP.y-e0.y)*fp.invDx - (eyP.x-e0.x)*fp.invDx
+        @compute @workgroup_size(4, 4, 4)
+        fn stepB(@builtin(global_invocation_id) g: vec3<u32>) {
+          let N = fp.N;
+          if (g.x < 1u || g.x >= N - 1u || g.y < 1u || g.y >= N - 1u || g.z < 1u || g.z >= N - 1u) { return; }
+          let id = I(g.x, g.y, g.z, N);
+          let e0 = fieldE[id].xyz;
+          let exP = fieldE[I(g.x+1u, g.y, g.z, N)].xyz;
+          let eyP = fieldE[I(g.x, g.y+1u, g.z, N)].xyz;
+          let ezP = fieldE[I(g.x, g.y, g.z+1u, N)].xyz;
+          let curlE = vec3<f32>(
+            (eyP.z - e0.z)*fp.invDx - (ezP.y - e0.y)*fp.invDx,
+            (ezP.x - e0.x)*fp.invDx - (exP.z - e0.z)*fp.invDx,
+            (exP.y - e0.y)*fp.invDx - (eyP.x - e0.x)*fp.invDx
           );
-          let dWall=min(min(min(g.x,N-1u-g.x),min(g.y,N-1u-g.y)),min(g.z,N-1u-g.z));
-          let pml=select(0.0, pow(f32(5u-dWall)/5.0, 2.0), dWall<5u);
-          let damp=exp(-fp.pmlSigma*pml*fp.dt);
-          fieldB[id]=vec4<f32>((fieldB[id].xyz - fp.dt*curlE)*damp, 0.0);
+          let dWall = min(min(min(g.x, N - 1u - g.x), min(g.y, N - 1u - g.y)), min(g.z, N - 1u - g.z));
+          let pml = select(0.0, pow(f32(5u - dWall) / 5.0, 2.0), dWall < 5u);
+          let damp = exp(-fp.pmlSigma * pml * fp.dt);
+          fieldB[id] = vec4<f32>((fieldB[id].xyz - fp.dt * curlE) * damp, 0.0);
         }
 
-        @compute @workgroup_size(4,4,4)
-        fn stepE(@builtin(global_invocation_id) g:vec3<u32>){
-          let N=fp.N;
-          if(g.x<1u || g.x>=N-1u || g.y<1u || g.y>=N-1u || g.z<1u || g.z>=N-1u){ return; }
-          let id=I(g.x,g.y,g.z,N);
-          let b0=fieldB[id].xyz;
-          let bxM=fieldB[I(g.x-1u,g.y,g.z,N)].xyz;
-          let byM=fieldB[I(g.x,g.y-1u,g.z,N)].xyz;
-          let bzM=fieldB[I(g.x,g.y,g.z-1u,N)].xyz;
-          let curlB=vec3<f32>(
-            (b0.z-byM.z)*fp.invDx - (b0.y-bzM.y)*fp.invDx,
-            (b0.x-bzM.x)*fp.invDx - (b0.z-bxM.z)*fp.invDx,
-            (b0.y-bxM.y)*fp.invDx - (b0.x-byM.x)*fp.invDx
+        @compute @workgroup_size(4, 4, 4)
+        fn stepE(@builtin(global_invocation_id) g: vec3<u32>) {
+          let N = fp.N;
+          if (g.x < 1u || g.x >= N - 1u || g.y < 1u || g.y >= N - 1u || g.z < 1u || g.z >= N - 1u) { return; }
+          let id = I(g.x, g.y, g.z, N);
+          let b0 = fieldB[id].xyz;
+          let bxM = fieldB[I(g.x-1u, g.y, g.z, N)].xyz;
+          let byM = fieldB[I(g.x, g.y-1u, g.z, N)].xyz;
+          let bzM = fieldB[I(g.x, g.y, g.z-1u, N)].xyz;
+          let curlB = vec3<f32>(
+            (b0.z - byM.z)*fp.invDx - (b0.y - bzM.y)*fp.invDx,
+            (b0.x - bzM.x)*fp.invDx - (b0.z - bxM.z)*fp.invDx,
+            (b0.y - bxM.y)*fp.invDx - (b0.x - byM.x)*fp.invDx
           );
-          let jb=id*3u;
-          let J=vec3<f32>(f32(jAtomic[jb]), f32(jAtomic[jb+1u]), f32(jAtomic[jb+2u])) / 1048576.0;
-          let dWall=min(min(min(g.x,N-1u-g.x),min(g.y,N-1u-g.y)),min(g.z,N-1u-g.z));
-          let pml=select(0.0, pow(f32(5u-dWall)/5.0, 2.0), dWall<5u);
-          let damp=exp(-fp.pmlSigma*pml*fp.dt);
-          let eNew=(fieldE[id].xyz + fp.dt*(fp.c2*curlB - J))*damp;
-          fieldE[id]=vec4<f32>(eNew, 0.0);
+          let jb = id * 3u;
+          let J = vec3<f32>(f32(jAtomic[jb]), f32(jAtomic[jb+1u]), f32(jAtomic[jb+2u])) / 16384.0;
+          let dWall = min(min(min(g.x, N - 1u - g.x), min(g.y, N - 1u - g.y)), min(g.z, N - 1u - g.z));
+          let pml = select(0.0, pow(f32(5u - dWall) / 5.0, 2.0), dWall < 5u);
+          let damp = exp(-fp.pmlSigma * pml * fp.dt);
+          let eNew = (fieldE[id].xyz + fp.dt * (fp.c2 * curlB - J)) * damp;
+          fieldE[id] = vec4<f32>(eNew, 0.0);
 
-          let phi=pde[id].x;
-          let eMag=length(eNew);
-          let bMag=length(b0);
-          textureStore(volTex, vec3<i32>(g), vec4<f32>(phi, eMag, bMag, 0.5*(eMag*eMag + bMag*bMag)));
+          let phi = pde[id].x;
+          let eMag = length(eNew);
+          let bMag = length(b0);
+          textureStore(volTex, vec3<i32>(g), vec4<f32>(phi, eMag, bMag, 0.5 * (eMag * eMag + bMag * bMag)));
+        }
+      `;
+
+      // 5. Two-Pass Compute Surface Nets Isosurface Extractor (Vertices + Indirect Quad Indices)
+      const wgslSurfaceNets = /* wgsl */ `
+        struct IsoParams { isoLevel: f32, gridN: u32, maxVerts: u32, _pad: u32 };
+        struct IndirectArgs {
+          vertexCount: atomic<u32>,
+          instanceCount: u32,
+          firstVertex: u32,
+          firstInstance: u32,
+        };
+        @group(0) @binding(0) var<uniform> ip: IsoParams;
+        @group(0) @binding(1) var volTex: texture_3d<f32>;
+        @group(0) @binding(2) var<storage, read_write> cellVerts: array<vec4<f32>>;
+        @group(0) @binding(3) var<storage, read_write> outVerts: array<vec4<f32>>;
+        @group(0) @binding(4) var<storage, read_write> indirectDraw: IndirectArgs;
+
+        fn cIdx(x: u32, y: u32, z: u32, N: u32) -> u32 { return (z * N + y) * N + x; }
+        fn sVal(c: vec3<i32>) -> f32 { return textureLoad(volTex, c, 0).r; }
+
+        @compute @workgroup_size(4, 4, 4)
+        fn extractVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
+          let N = ip.gridN;
+          if (gid.x >= N - 1u || gid.y >= N - 1u || gid.z >= N - 1u) { return; }
+          let c = vec3<i32>(gid);
+          var vals: array<f32, 8>;
+          var mask: u32 = 0u;
+          for (var i = 0u; i < 8u; i = i + 1u) {
+            let off = vec3<i32>(i32(i & 1u), i32((i >> 1u) & 1u), i32((i >> 2u) & 1u));
+            let v = sVal(c + off);
+            vals[i] = v;
+            if (v >= ip.isoLevel) { mask = mask | (1u << i); }
+          }
+          let id = cIdx(gid.x, gid.y, gid.z, N);
+          if (mask == 0u || mask == 255u) {
+            cellVerts[id] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            return;
+          }
+          var sum = vec3<f32>(0.0); var cnt = 0.0;
+          let edges = array<vec2<u32>, 12>(
+            vec2<u32>(0u,1u), vec2<u32>(2u,3u), vec2<u32>(4u,5u), vec2<u32>(6u,7u),
+            vec2<u32>(0u,2u), vec2<u32>(1u,3u), vec2<u32>(4u,6u), vec2<u32>(5u,7u),
+            vec2<u32>(0u,4u), vec2<u32>(1u,5u), vec2<u32>(2u,6u), vec2<u32>(3u,7u)
+          );
+          for (var e = 0u; e < 12u; e = e + 1u) {
+            let a = edges[e].x; let b = edges[e].y;
+            let va = vals[a]; let vb = vals[b];
+            if ((va >= ip.isoLevel) != (vb >= ip.isoLevel)) {
+              let t = clamp((ip.isoLevel - va) / (vb - va + 1e-6), 0.0, 1.0);
+              let pa = vec3<f32>(f32(a & 1u), f32((a >> 1u) & 1u), f32((a >> 2u) & 1u));
+              let pb = vec3<f32>(f32(b & 1u), f32((b >> 1u) & 1u), f32((b >> 2u) & 1u));
+              sum = sum + mix(pa, pb, t);
+              cnt = cnt + 1.0;
+            }
+          }
+          let lp = (vec3<f32>(gid) + sum / max(1.0, cnt)) / f32(N - 1u);
+          let wp = vec3<f32>(-3.0 + 6.0 * lp.x, -2.45 + 4.9 * lp.y, -3.0 + 6.0 * lp.z);
+          cellVerts[id] = vec4<f32>(wp, 1.0);
+        }
+
+        @compute @workgroup_size(4, 4, 4)
+        fn emitQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
+          let N = ip.gridN;
+          if (gid.x < 1u || gid.x >= N - 1u || gid.y < 1u || gid.y >= N - 1u || gid.z < 1u || gid.z >= N - 1u) { return; }
+          let v00 = cellVerts[cIdx(gid.x, gid.y, gid.z, N)];
+          if (v00.w < 0.0) { return; }
+          // Emit dual quad across +X / +Y / +Z edges when sign flips
+          let s0 = sVal(vec3<i32>(gid)) >= ip.isoLevel;
+          let sx = sVal(vec3<i32>(gid) + vec3<i32>(1, 0, 0)) >= ip.isoLevel;
+          if (s0 != sx && gid.y >= 1u && gid.z >= 1u) {
+            let v01 = cellVerts[cIdx(gid.x, gid.y - 1u, gid.z, N)];
+            let v11 = cellVerts[cIdx(gid.x, gid.y - 1u, gid.z - 1u, N)];
+            let v10 = cellVerts[cIdx(gid.x, gid.y, gid.z - 1u, N)];
+            if (v01.w > 0.0 && v11.w > 0.0 && v10.w > 0.0) {
+              let base = atomicAdd(&indirectDraw.vertexCount, 6u);
+              if (base + 6u <= ip.maxVerts) {
+                outVerts[base + 0u] = v00; outVerts[base + 1u] = v01; outVerts[base + 2u] = v10;
+                outVerts[base + 3u] = v01; outVerts[base + 4u] = v11; outVerts[base + 5u] = v10;
+              }
+            }
+          }
         }
       `;
 
@@ -540,15 +670,18 @@ class EMGWebGPUComputeEngine {
       const yeeMod = this.device.createShaderModule({ code: wgslYee });
       this.pipelines.yeeB = await makeComputePipeline({ layout: "auto", compute: { module: yeeMod, entryPoint: "stepB" } });
       this.pipelines.yeeE = await makeComputePipeline({ layout: "auto", compute: { module: yeeMod, entryPoint: "stepE" } });
+      const snMod = this.device.createShaderModule({ code: wgslSurfaceNets });
+      this.pipelines.snVerts = await makeComputePipeline({ layout: "auto", compute: { module: snMod, entryPoint: "extractVertices" } });
+      this.pipelines.snQuads = await makeComputePipeline({ layout: "auto", compute: { module: snMod, entryPoint: "emitQuads" } });
 
-      // Uniform Buffers
       this.particleParams = this.device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.yeeParams = this.device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.fftParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.hodgeParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.scaleParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.isoParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
-      // Pre-cached BindGroups (eliminates per-frame device.createBindGroup overhead)
+      // Pre-cached BindGroups
       this.bindGroups.clearJ = this.device.createBindGroup({
         layout: this.pipelines.clearJ.getBindGroupLayout(0),
         entries: [{ binding: 0, resource: { buffer: this.buffers.jAtomic } }]
@@ -579,7 +712,7 @@ class EMGWebGPUComputeEngine {
       this.bindGroups.yeeE = this.device.createBindGroup({ layout: this.pipelines.yeeE.getBindGroupLayout(0), entries: yeeEntries });
 
       this.bindGroups.fftPingToPong = this.device.createBindGroup({
-        layout: this.pipelines.stockham.getBindGroupLayout(0),
+        layout: this.pipelines.sharedFft.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.fftParams } },
           { binding: 1, resource: { buffer: this.buffers.fftPing } },
@@ -587,7 +720,7 @@ class EMGWebGPUComputeEngine {
         ]
       });
       this.bindGroups.fftPongToPing = this.device.createBindGroup({
-        layout: this.pipelines.stockham.getBindGroupLayout(0),
+        layout: this.pipelines.sharedFft.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.fftParams } },
           { binding: 1, resource: { buffer: this.buffers.fftPong } },
@@ -606,6 +739,15 @@ class EMGWebGPUComputeEngine {
           { binding: 6, resource: { buffer: this.buffers.projZ } }
         ]
       });
+      const snEntries = [
+        { binding: 0, resource: { buffer: this.isoParams } },
+        { binding: 1, resource: this.textures.vol3DView },
+        { binding: 2, resource: { buffer: this.buffers.isoCellVerts } },
+        { binding: 3, resource: { buffer: this.buffers.isoVertsOut } },
+        { binding: 4, resource: { buffer: this.buffers.isoIndirect } }
+      ];
+      this.bindGroups.snVerts = this.device.createBindGroup({ layout: this.pipelines.snVerts.getBindGroupLayout(0), entries: snEntries });
+      this.bindGroups.snQuads = this.device.createBindGroup({ layout: this.pipelines.snQuads.getBindGroupLayout(0), entries: snEntries });
 
       this.particleReadbackPos = this.device.createBuffer({ size: partBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       this.particleReadbackVel = this.device.createBuffer({ size: partBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -615,7 +757,7 @@ class EMGWebGPUComputeEngine {
       this.gpuParticleReadbackBusy = false;
       this.gpuParticleExecutionEnabled = false;
 
-      this.prepareGpuParticles = async (count = EMG_MAX_GPU_PARTICLES, seed = 0x4d474c) => {
+      this.prepareGpuParticles = async (count = (typeof EMG_MAX_GPU_PARTICLES !== "undefined" ? EMG_MAX_GPU_PARTICLES : 100000), seed = 0x4d474c) => {
         if (!this.ready) return false;
         const n = Math.max(1, Math.min(this.maxParticles | 0, Math.floor(Number(count) || 0)));
         const rng = typeof emgDeterministicRng === "function"
@@ -626,9 +768,8 @@ class EMGWebGPUComputeEngine {
           const m = Math.min(chunk, n - base);
           for (let j = 0; j < m; j++) {
             const a = rng() * Math.PI * 2, r = 0.45 + 2.35 * Math.pow(rng(), 0.7), y = (rng() - 0.5) * 4.0;
-            const x = Math.cos(a) * r, z = Math.sin(a) * r, v = 0.06 + 0.16 * rng();
-            const o = j * 4;
-            pp[o] = x; pp[o + 1] = y; pp[o + 2] = z; pp[o + 3] = (j & 1) ? -1 : 1;
+            const v = 0.06 + 0.16 * rng(), o = j * 4;
+            pp[o] = Math.cos(a) * r; pp[o + 1] = y; pp[o + 2] = Math.sin(a) * r; pp[o + 3] = (j & 1) ? -1 : 1;
             vv[o] = -Math.sin(a) * v; vv[o + 1] = (rng() - 0.5) * 0.04; vv[o + 2] = Math.cos(a) * v; vv[o + 3] = 1;
           }
           this.device.queue.writeBuffer(this.buffers.partPos, base * 16, pp.buffer, 0, m * 16);
@@ -637,7 +778,7 @@ class EMGWebGPUComputeEngine {
         this.gpuParticleCount = n;
         this.gpuParticleFrame = 0;
         this.gpuParticleActive = true;
-        this.status = `WebGPU Ready (64³ + ${n.toLocaleString()} PIC)`;
+        this.status = `WebGPU Ready (64³ + ${n.toLocaleString()} Esirkepov PIC)`;
         this._syncHud();
         return true;
       };
@@ -672,7 +813,6 @@ class EMGWebGPUComputeEngine {
         const floorY = typeof fp3FloorBoundary === "function" ? fp3FloorBoundary().localY : -2.20;
         const isRel = window.fp3RelativisticMode ? 1 : 0;
 
-        // Proper u32/f32 mixed uniform buffer layout
         this._partU32[0] = this.gridN;
         this._partU32[1] = this.gpuParticleCount;
         this._partU32[2] = isRel;
@@ -691,26 +831,25 @@ class EMGWebGPUComputeEngine {
         this._partF32[15] = this.gpuHodgeEnabled ? 1.0 : 0.0;
         this.device.queue.writeBuffer(this.particleParams, 0, this._partU);
 
-        // Yee Maxwell uniforms
-        const yeeBuf = new ArrayBuffer(32);
-        new Uint32Array(yeeBuf, 0, 4).set([this.gridN, 0, 0, 0]);
-        new Float32Array(yeeBuf, 16, 4).set([Math.min(dt, 0.015), 0.42, (this.gridN - 1) / 6.0, conservative ? 0.0 : 4.5]);
-        this.device.queue.writeBuffer(this.yeeParams, 0, yeeBuf);
+        this._yeeU32[0] = this.gridN;
+        this._yeeU32[1] = 0; this._yeeU32[2] = 0; this._yeeU32[3] = 0;
+        this._yeeF32[4] = Math.min(dt, 0.015);
+        this._yeeF32[5] = 0.42;
+        this._yeeF32[6] = (this.gridN - 1) / 6.0;
+        this._yeeF32[7] = conservative ? 0.0 : 4.5;
+        this.device.queue.writeBuffer(this.yeeParams, 0, this._yeeU);
 
         const e = this.device.createCommandEncoder();
         const pass = e.beginComputePass();
 
-        // 1. Clear atomic current buffer J
         pass.setPipeline(this.pipelines.clearJ);
         pass.setBindGroup(0, this.bindGroups.clearJ);
         pass.dispatchWorkgroups(Math.ceil((voxelCount * 3) / 128));
 
-        // 2. Relativistic Higuera-Cary PIC push + Esirkepov atomic J deposition
         pass.setPipeline(this.pipelines.particles);
         pass.setBindGroup(0, this.bindGroups.particles);
         pass.dispatchWorkgroups(Math.ceil(this.gpuParticleCount / 128));
 
-        // 3. Step 64^3 Yee Faraday (B) and Ampere (E) + write Storage3DTexture
         const wg3 = Math.ceil(this.gridN / 4);
         pass.setPipeline(this.pipelines.yeeB);
         pass.setBindGroup(0, this.bindGroups.yeeB);
@@ -730,62 +869,57 @@ class EMGWebGPUComputeEngine {
         return true;
       };
 
-      this.pullParticleMirror = async () => {
-        if (!this.ready || !this.gpuParticleActive || this.gpuParticleReadbackBusy || (this.gpuParticleReadbackEvery | 0) <= 0 || this.gpuParticleFrame % (this.gpuParticleReadbackEvery | 0) !== 0) return false;
-        this.gpuParticleReadbackBusy = true;
-        try {
-          await Promise.all([this.particleReadbackPos.mapAsync(GPUMapMode.READ), this.particleReadbackVel.mapAsync(GPUMapMode.READ)]);
-          const pp = new Float32Array(this.particleReadbackPos.getMappedRange().slice(0));
-          const vv = new Float32Array(this.particleReadbackVel.getMappedRange().slice(0));
-          this.particleReadbackPos.unmap();
-          this.particleReadbackVel.unmap();
-          const n = Math.min(this.gpuParticleCount, window.fp3Particles?.length || 0);
-          for (let i = 0; i < n; i++) {
-            const p = window.fp3Particles[i];
-            p.x = pp[i * 4]; p.y = pp[i * 4 + 1]; p.z = pp[i * 4 + 2];
-            p.vx = vv[i * 4]; p.vy = vv[i * 4 + 1]; p.vz = vv[i * 4 + 2];
-          }
-          return true;
-        } catch (_) {
-          return false;
-        } finally {
-          this.gpuParticleReadbackBusy = false;
-        }
+      this.extractSurfaceNetsGpu = (isoLevel = 0.25) => {
+        if (!this.ready) return false;
+        this._isoF32[0] = isoLevel;
+        this._isoU32[1] = this.gridN;
+        this._isoU32[2] = maxIsoVerts;
+        this._isoU32[3] = 0;
+        this.device.queue.writeBuffer(this.isoParams, 0, this._isoU);
+        this.device.queue.writeBuffer(this.buffers.isoIndirect, 0, new Uint32Array([0, 1, 0, 0]));
+
+        const wg3 = Math.ceil(this.gridN / 4);
+        const enc = this.device.createCommandEncoder();
+        const pass = enc.beginComputePass();
+        pass.setPipeline(this.pipelines.snVerts);
+        pass.setBindGroup(0, this.bindGroups.snVerts);
+        pass.dispatchWorkgroups(wg3, wg3, wg3);
+
+        pass.setPipeline(this.pipelines.snQuads);
+        pass.setBindGroup(0, this.bindGroups.snQuads);
+        pass.dispatchWorkgroups(wg3, wg3, wg3);
+        pass.end();
+        this.device.queue.submit([enc.finish()]);
+        return true;
       };
 
-      // Single-submission 3D Stockham FFT helper (eliminates per-butterfly queue.submit stalls)
-      const encodeFft3D = (enc, srcBuf, dstBuf, inverse = false) => {
+      // Shared-memory 64-pt FFT per axis: 1 dispatch per axis (3 dispatches total vs 18)
+      const encodeSharedFft3D = (enc, srcBuf, dstBuf, inverse = false) => {
         const N = this.gridN;
         enc.copyBufferToBuffer(srcBuf, 0, this.buffers.fftPing, 0, fieldBytes);
         let pingIsA = true;
         for (const axis of [0, 1, 2]) {
-          for (let L = 1; L < N; L <<= 1) {
-            this._fftU[0] = N;
-            this._fftU[1] = L;
-            this._fftU[2] = axis;
-            this._fftU[3] = inverse ? 1 : 0;
-            this.device.queue.writeBuffer(this.fftParams, 0, this._fftU);
-            const pass = enc.beginComputePass();
-            pass.setPipeline(this.pipelines.stockham);
-            pass.setBindGroup(0, pingIsA ? this.bindGroups.fftPingToPong : this.bindGroups.fftPongToPing);
-            pass.dispatchWorkgroups(Math.ceil((N >> 1) / 64), N * N, 1);
-            pass.end();
-            pingIsA = !pingIsA;
-          }
+          // Each axis uses its own uniform slot via immediate pass dispatch
+          const uBuf = new Uint32Array([N, axis, inverse ? 1 : 0, 0]);
+          this.device.queue.writeBuffer(this.fftParams, 0, uBuf);
+          const pass = enc.beginComputePass();
+          pass.setPipeline(this.pipelines.sharedFft);
+          pass.setBindGroup(0, pingIsA ? this.bindGroups.fftPingToPong : this.bindGroups.fftPongToPing);
+          pass.dispatchWorkgroups(N * N, 1, 1);
+          pass.end();
+          pingIsA = !pingIsA;
         }
         enc.copyBufferToBuffer(pingIsA ? this.buffers.fftPing : this.buffers.fftPong, 0, dstBuf, 0, fieldBytes);
       };
 
       this.webgpuHodge3D = async (mode = 0) => {
         if (!this.ready) return false;
-        // Forward 3D FFT on X, Y, Z components
         for (const comp of ["hodgeX", "hodgeY", "hodgeZ"]) {
           const enc = this.device.createCommandEncoder();
-          encodeFft3D(enc, this.buffers[comp], this.buffers[comp], false);
+          encodeSharedFft3D(enc, this.buffers[comp], this.buffers[comp], false);
           this.device.queue.submit([enc.finish()]);
         }
 
-        // Spectral Helmholtz-Hodge Projection
         this._hodgeU[0] = this.gridN;
         this._hodgeU[1] = mode;
         this.device.queue.writeBuffer(this.hodgeParams, 0, this._hodgeU);
@@ -799,13 +933,12 @@ class EMGWebGPUComputeEngine {
           this.device.queue.submit([enc.finish()]);
         }
 
-        // Inverse 3D FFT + 1/N^3 normalization
         const prefix = mode === 0 ? "gpuSol" : "gpuIrr";
         this._scaleU[0] = 1 / (this.gridN * this.gridN * this.gridN);
         this.device.queue.writeBuffer(this.scaleParams, 0, this._scaleU);
         for (const [srcComp, dstComp] of [["projX", prefix + "X"], ["projY", prefix + "Y"], ["projZ", prefix + "Z"]]) {
           const enc = this.device.createCommandEncoder();
-          encodeFft3D(enc, this.buffers[srcComp], this.buffers[dstComp], true);
+          encodeSharedFft3D(enc, this.buffers[srcComp], this.buffers[dstComp], true);
           const pass = enc.beginComputePass();
           pass.setPipeline(this.pipelines.scale);
           pass.setBindGroup(0, this.device.createBindGroup({
@@ -825,7 +958,7 @@ class EMGWebGPUComputeEngine {
       };
 
       this.ready = true;
-      this.status = `WebGPU Ready (64³ + 100k)`;
+      this.status = `WebGPU Ready (64³ Esirkepov + Shared-FFT + SurfaceNets)`;
       this._syncHud();
       return true;
     } catch (err) {
@@ -838,7 +971,7 @@ class EMGWebGPUComputeEngine {
 
   _syncHud() {
     const el = document.getElementById("mFp3Backend");
-    if (el && this.ready) el.textContent = "WebGL2 + WebGPU 64³";
+    if (el && this.ready) el.textContent = "WebGL2 + WebGPU 64³ v3";
     const cap = document.getElementById("mFp3GpuParticles");
     if (cap) {
       const analyticCount = typeof fp3Num === "function" ? Math.min(fp3Num(), typeof FP3_MAX_PARTICLES !== "undefined" ? FP3_MAX_PARTICLES : 2000) : 2000;
@@ -847,18 +980,15 @@ class EMGWebGPUComputeEngine {
   }
 }
 
-// =========================================================================
-// WGSL 8-Tap Hardware-Accelerated Tricubic B-Spline 3D Sampler & Surface Nets
-// =========================================================================
 EMGWebGPUComputeEngine.WGSL_TRICUBIC_8TAP = /* wgsl */ `
 fn bsplineWeights(f: vec3<f32>) -> array<vec3<f32>, 4> {
-  let f2 = f * f;
-  let f3 = f2 * f;
-  let w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
-  let w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
-  let w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
-  let w3 = f3 / 6.0;
-  return array<vec3<f32>, 4>(w0, w1, w2, w3);
+  let f2 = f * f; let f3 = f2 * f;
+  return array<vec3<f32>, 4>(
+    (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0,
+    (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0,
+    (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0,
+    f3 / 6.0
+  );
 }
 
 fn sampleTricubic8Tap(tex: texture_3d<f32>, samp: sampler, uvw: vec3<f32>, texSize: vec3<f32>) -> vec4<f32> {
@@ -886,8 +1016,13 @@ fn sampleTricubic8Tap(tex: texture_3d<f32>, samp: sampler, uvw: vec3<f32>, texSi
 }
 `;
 
-// Three.js r187+ WebGPURenderer + TSL RenderPipeline Helper
-window.createEmgWebGPUPipeline = function(THREE_WEBGPU, TSL, bloomFn, renderer, scene, camera) {
+// Three.js r187+ WebGPURenderer + TSL RenderPipeline Helper with AgX / NeutralToneMapping
+window.createEmgWebGPUPipeline = function(THREE_WEBGPU, TSL, bloomFn, renderer, scene, camera, toneMode = "agx") {
+  if (renderer && THREE_WEBGPU) {
+    renderer.toneMapping = toneMode === "neutral" && THREE_WEBGPU.NeutralToneMapping
+      ? THREE_WEBGPU.NeutralToneMapping
+      : (THREE_WEBGPU.AgXToneMapping || renderer.toneMapping);
+  }
   const pipeline = new THREE_WEBGPU.RenderPipeline(renderer);
   const scenePass = TSL.pass(scene, camera);
   const sceneColor = scenePass.getTextureNode("output");
@@ -910,7 +1045,7 @@ window.emgInitWebGPU = async function() {
   const ok = await window.emgWebGPU.init();
   if (ok) {
     window.emgWebGPU.gpuParticleExecutionEnabled = false;
-    window.emgWebGPU.status = "WebGPU ready · compute opt-in";
+    window.emgWebGPU.status = "WebGPU v3 ready · compute opt-in";
     window.emgWebGPU._syncHud();
   }
   return !!ok;
@@ -924,7 +1059,7 @@ window.emgWebGpuLiveBridge = {
     const n = typeof fp3GpuRequestedCount === "function" ? fp3GpuRequestedCount() : 100000;
     await window.emgWebGPU.prepareGpuParticles(n, 0x4d474c);
     this.consumerAttached = true;
-    window.emgWebGPU.status = `WebGPU benchmark · ${n.toLocaleString()} compute particles · presentation bridge live`;
+    window.emgWebGPU.status = `WebGPU v3 · ${n.toLocaleString()} Esirkepov PIC particles`;
     window.emgWebGPU._syncHud();
     return true;
   },

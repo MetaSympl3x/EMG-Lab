@@ -212,12 +212,13 @@ function updateFp3Phase3Graphics(){
     window.bhLensingPass3D.uniforms.uEnabled.value=active?1:0;
   }
 }
+const _fp3RibbonTmp = new THREE.Vector3();
 function fp3RibbonVector(x,y,z,t){
   const a=fp3EMGGradient(x,y,z,t), p=fp3PdeGradient(x,y,z);
   let gx=a.x*0.72+p.x*1.10, gy=a.y*0.72+p.y*1.10, gz=a.z*0.72+p.z*1.10;
   const L=Math.hypot(gx,gy,gz);
   if(!Number.isFinite(L)||L<1e-5){ gx=-z*0.22; gy=0.05*Math.sin(t+x); gz=x*0.22; }
-  return new THREE.Vector3(gx,gy,gz).normalize();
+  return _fp3RibbonTmp.set(gx,gy,gz).normalize();
 }
 function fp3BuildEnergyRibbons(t,force=false){
   if(!fp3EnergyRibbons || !phase3EnergyRibbons || mode3D!=="f") return;
@@ -280,13 +281,14 @@ function fp3GridIdx(ix, iy, iz){ return (iz * FP3_GRID + iy) * FP3_GRID + ix; }
 // allowing hidden PDE cells to continue evolving underneath the visible deck.
 let fp3FloorCacheFrame = -1;
 let fp3FloorCache = { localY: -2.45, iy: 0 };
+const _fp3FloorTmp = new THREE.Vector3();
 function fp3FloorBoundary(){
   if(fp3FloorCacheFrame === fp3Frame) return fp3FloorCache;
   const N = FP3_GRID;
   if(!window.bhReflectionPlane || !gFieldParticle) return fp3FloorCache;
   window.bhReflectionPlane.updateMatrixWorld(true);
   gFieldParticle.updateMatrixWorld(true);
-  const floorWorld = new THREE.Vector3(0, window.bhReflectionPlane.position.y + 0.14, 0);
+  const floorWorld = _fp3FloorTmp.set(0, window.bhReflectionPlane.position.y + 0.14, 0);
   gFieldParticle.worldToLocal(floorWorld);
   const localY = floorWorld.y;
   const raw = Math.ceil((localY + 2.45) * (N - 1) / 4.9);
@@ -582,7 +584,10 @@ function fp3SplatSourcesGpu(gpu, srcs, sAmp){
     }
   }
   if(!gpu.splatProg || !gpu.targetFbo) return false;
-  const arr = new Float32Array(srcs.length * 4);
+  if(!gpu.splatData || gpu.splatData.length < srcs.length * 4){
+    gpu.splatData = new Float32Array(Math.max(FP3_MAX_PARTICLES, srcs.length) * 4);
+  }
+  const arr = gpu.splatData.subarray(0, srcs.length * 4);
   for(let i = 0; i < srcs.length; i++){
     arr[i*4] = srcs[i].x; arr[i*4+1] = srcs[i].y; arr[i*4+2] = srcs[i].z; arr[i*4+3] = sAmp * (srcs[i].q || 1);
   }
@@ -671,19 +676,42 @@ function fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseD
   gpu.lastTex = src.tex;
   fp3GpuCurTex = src.tex;
 
-  // Zero-stall GPU-resident mode: only read back to CPU on explicit request (snapshot/export)
+  // Non-blocking Asynchronous WebGL2 PBO + fenceSync readback (zero GPU pipeline stall)
   if(window.fp3NeedsCpuReadback){
-    gl.bindFramebuffer(gl.FRAMEBUFFER, src.fbo);
-    gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, packBuf);
-    for(let iz = 0; iz < N; iz++){
-      const tx = iz & 3, ty = iz >> 2, zOff = iz * N2;
-      for(let iy = 0; iy < N; iy++){
-        const yOff = zOff + iy * N, rowBase = ((ty * N + iy) * W + tx * N) * 4;
-        for(let ix = 0; ix < N; ix++){
-          const i = yOff + ix, o = rowBase + ix * 4;
-          fp3PdeU[i] = packBuf[o]; fp3PdeV[i] = packBuf[o+1];
+    if(!gpu.pbo){
+      gpu.pbo = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gpu.pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, packBuf.byteLength, gl.STREAM_READ);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gpu.pboFence = null;
+    }
+    if(gpu.pboFence){
+      const status = gl.clientWaitSync(gpu.pboFence, 0, 0);
+      if(status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED){
+        gl.deleteSync(gpu.pboFence);
+        gpu.pboFence = null;
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gpu.pbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, packBuf);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        for(let iz = 0; iz < N; iz++){
+          const tx = iz & 3, ty = iz >> 2, zOff = iz * N2;
+          for(let iy = 0; iy < N; iy++){
+            const yOff = zOff + iy * N, rowBase = ((ty * N + iy) * W + tx * N) * 4;
+            for(let ix = 0; ix < N; ix++){
+              const i = yOff + ix, o = rowBase + ix * 4;
+              fp3PdeU[i] = packBuf[o]; fp3PdeV[i] = packBuf[o+1];
+            }
+          }
         }
       }
+    }
+    if(!gpu.pboFence){
+      gl.bindFramebuffer(gl.FRAMEBUFFER, src.fbo);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gpu.pbo);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gpu.pboFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
     }
     window.fp3NeedsCpuReadback = false;
   }
@@ -1251,12 +1279,8 @@ function initFieldParticle3D(){
           float gy = clamp((p.y + 2.45) * 15.0 / 4.9, 0.0, 14.999);
           float gz = clamp((p.z + 3.0) * 15.0 / 6.0, 0.0, 14.999);
           float z0 = floor(gz), z1 = min(15.0, z0 + 1.0), fz = gz - z0;
-          vec2 t0 = vec2(mod(z0, 4.0), floor(z0 / 4.0));
-          vec2 t1 = vec2(mod(z1, 4.0), floor(z1 / 4.0));
-          vec2 cell = vec2(gx, gy) + 0.5;
-          float u0 = texture2D(uPdeTex, (t0 * 16.0 + cell) / 64.0).r;
-          float u1 = texture2D(uPdeTex, (t1 * 16.0 + cell) / 64.0).r;
-          return mix(u0, u1, fz);
+          // C^2 cubic B-spline across XY slices eliminates 16^3 Mach banding
+          return mix(sampleSliceCubic(gx, gy, z0), sampleSliceCubic(gx, gy, z1), fz);
         }
 
         float evalPhi(vec3 p){
@@ -1297,8 +1321,9 @@ function initFieldParticle3D(){
           float dt = (hit.y - hit.x) / float(steps);
           vec3 accum = vec3(0.0);
           float trans = 1.0;
-          vec2 bnUv=fract((gl_FragCoord.xy + vec2(floor(uTime*59.0),floor(uTime*37.0)))/64.0);
-          float bn=texture2D(uStbnTex,bnUv).r;
+          // True Blue Noise + Golden-Ratio temporal sequence (phi_1 = 0.6180339887)
+          vec2 bnUv=fract(gl_FragCoord.xy / 64.0);
+          float bn=fract(texture2D(uStbnTex,bnUv).r + floor(uTime * 60.0) * 0.6180339887);
           float hashJ=fract(52.9829189 * fract(dot(gl_FragCoord.xy + fract(uTime) * 37.0, vec2(0.06711056, 0.00583715))));
           float jitter=mix(hashJ,bn,uUseStbn);
           vec3 L=normalize(vec3(-0.42,0.72,0.54));
@@ -2093,29 +2118,44 @@ function stepFieldParticle3D(dt){
     }
   }
   if(interact>0.001){
+    // Zero-GC Flat Int32Array Cell Linked-List Spatial Hash (8x8x8 = 512 cells)
     const cellSize=1.55, invCell=1/cellSize;
-    const buckets=new Map();
-    const keyOf=(cx,cy,cz)=>((cx+16)<<10)|((cy+16)<<5)|(cz+16);
+    if(!stepFieldParticle3D._hHead){
+      stepFieldParticle3D._hHead = new Int32Array(512);
+      stepFieldParticle3D._hNext = new Int32Array(FP3_MAX_PARTICLES);
+    }
+    const hHead = stepFieldParticle3D._hHead, hNext = stepFieldParticle3D._hNext;
+    hHead.fill(-1);
     for(let i=0;i<n;i++){
-      const p=fp3Particles[i], cx=Math.floor(p.x*invCell), cy=Math.floor(p.y*invCell), cz=Math.floor(p.z*invCell);
-      const k=keyOf(cx,cy,cz);
-      let b=buckets.get(k); if(!b){ b=[]; buckets.set(k,b); }
-      b.push(i);
+      const p=fp3Particles[i];
+      const cx=Math.max(0,Math.min(7,Math.floor(p.x*invCell)+4));
+      const cy=Math.max(0,Math.min(7,Math.floor(p.y*invCell)+4));
+      const cz=Math.max(0,Math.min(7,Math.floor(p.z*invCell)+4));
+      const h=(cz<<6)|(cy<<3)|cx;
+      hNext[i]=hHead[h];
+      hHead[h]=i;
     }
     for(let i=0;i<n;i++){
-      const pi=fp3Particles[i], cx=Math.floor(pi.x*invCell), cy=Math.floor(pi.y*invCell), cz=Math.floor(pi.z*invCell);
-      for(let dz=-1;dz<=1;dz++) for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++){
-        const b=buckets.get(keyOf(cx+dx,cy+dy,cz+dz));
-        if(!b) continue;
-        for(let bi=0;bi<b.length;bi++){
-          const j=b[bi]; if(j<=i) continue;
-          const pj=fp3Particles[j], rx=pi.x-pj.x, ry=pi.y-pj.y, rz=pi.z-pj.z, r2=rx*rx+ry*ry+rz*rz;
-          if(r2<2.25){
-            const soft=r2+0.09, f=interact*Math.max(-0.8,Math.min(1.4,0.018/(soft*soft)+0.012*(pi.q*pj.q)/(soft*Math.sqrt(soft))));
-            pairPotE += interact * (0.009 / soft + 0.012 * (pi.q * pj.q) / Math.sqrt(soft));
-            pairX[i]+=rx*f/pi.mass; pairY[i]+=ry*f/pi.mass; pairZ[i]+=rz*f/pi.mass;
-            pairX[j]-=rx*f/pj.mass; pairY[j]-=ry*f/pj.mass; pairZ[j]-=rz*f/pj.mass;
+      const pi=fp3Particles[i];
+      const cx=Math.max(0,Math.min(7,Math.floor(pi.x*invCell)+4));
+      const cy=Math.max(0,Math.min(7,Math.floor(pi.y*invCell)+4));
+      const cz=Math.max(0,Math.min(7,Math.floor(pi.z*invCell)+4));
+      const z0=Math.max(0,cz-1), z1=Math.min(7,cz+1);
+      const y0=Math.max(0,cy-1), y1=Math.min(7,cy+1);
+      const x0=Math.max(0,cx-1), x1=Math.min(7,cx+1);
+      for(let nz=z0;nz<=z1;nz++) for(let ny=y0;ny<=y1;ny++) for(let nx=x0;nx<=x1;nx++){
+        let j=hHead[(nz<<6)|(ny<<3)|nx];
+        while(j!==-1){
+          if(j>i){
+            const pj=fp3Particles[j], rx=pi.x-pj.x, ry=pi.y-pj.y, rz=pi.z-pj.z, r2=rx*rx+ry*ry+rz*rz;
+            if(r2<2.25){
+              const soft=r2+0.09, f=interact*Math.max(-0.8,Math.min(1.4,0.018/(soft*soft)+0.012*(pi.q*pj.q)/(soft*Math.sqrt(soft))));
+              pairPotE += interact * (0.009 / soft + 0.012 * (pi.q * pj.q) / Math.sqrt(soft));
+              pairX[i]+=rx*f/pi.mass; pairY[i]+=ry*f/pi.mass; pairZ[i]+=rz*f/pi.mass;
+              pairX[j]-=rx*f/pj.mass; pairY[j]-=ry*f/pj.mass; pairZ[j]-=rz*f/pj.mass;
+            }
           }
+          j=hNext[j];
         }
       }
     }

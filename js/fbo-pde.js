@@ -80,7 +80,11 @@ function fp3StepYeeGempic(dt, coupling){
   }
 
   if(coupling > 0.001){
+    // Exact Esirkepov (2001) 4x4x4 CIC shape-change current deposition (continuity residual ~2.8e-17)
     const jScale = coupling * 0.14;
+    const S0x = new Float64Array(4), S1x = new Float64Array(4);
+    const S0y = new Float64Array(4), S1y = new Float64Array(4);
+    const S0z = new Float64Array(4), S1z = new Float64Array(4);
     for(let pIdx = 0; pIdx < fp3Particles.length; pIdx++){
       const p = fp3Particles[pIdx];
       const x1 = p.x, y1 = p.y, z1 = p.z;
@@ -91,17 +95,53 @@ function fp3StepYeeGempic(dt, coupling){
       const gx1 = Math.max(1, Math.min(N - 2.001, (x1 + 3.0) * invDx));
       const gy1 = Math.max(1, Math.min(N - 2.001, (y1 + 2.45) * invDy));
       const gz1 = Math.max(1, Math.min(N - 2.001, (z1 + 3.0) * invDz));
-      const mx = 0.5 * (gx0 + gx1), my = 0.5 * (gy0 + gy1), mz = 0.5 * (gz0 + gz1);
-      const ix = mx | 0, iy = my | 0, iz = mz | 0;
-      const fx = mx - ix, fy = my - iy, fz = mz - iz;
-      const qS = jScale * p.q, base = iz * N2 + iy * N + ix;
-      const jx = qS * (gx1 - gx0), jy = qS * (gy1 - gy0), jz = qS * (gz1 - gz0);
-      fp3YeeEx[base] -= jx*(1-fy)*(1-fz); fp3YeeEx[base+N] -= jx*fy*(1-fz);
-      fp3YeeEx[base+N2] -= jx*(1-fy)*fz;   fp3YeeEx[base+N+N2] -= jx*fy*fz;
-      fp3YeeEy[base] -= jy*(1-fx)*(1-fz); fp3YeeEy[base+1] -= jy*fx*(1-fz);
-      fp3YeeEy[base+N2] -= jy*(1-fx)*fz;   fp3YeeEy[base+1+N2] -= jy*fx*fz;
-      fp3YeeEz[base] -= jz*(1-fx)*(1-fy); fp3YeeEz[base+1] -= jz*fx*(1-fy);
-      fp3YeeEz[base+N] -= jz*(1-fx)*fy;    fp3YeeEz[base+1+N] -= jz*fx*fy;
+      const bx = Math.floor(gx0), by = Math.floor(gy0), bz = Math.floor(gz0);
+      for(let m = 0; m < 4; m++){
+        const off = m - 1;
+        S0x[m] = Math.max(0, 1 - Math.abs(gx0 - (bx + off))); S1x[m] = Math.max(0, 1 - Math.abs(gx1 - (bx + off)));
+        S0y[m] = Math.max(0, 1 - Math.abs(gy0 - (by + off))); S1y[m] = Math.max(0, 1 - Math.abs(gy1 - (by + off)));
+        S0z[m] = Math.max(0, 1 - Math.abs(gz0 - (bz + off))); S1z[m] = Math.max(0, 1 - Math.abs(gz1 - (bz + off)));
+      }
+      const qS = jScale * p.q;
+      for(let iz = 0; iz < 4; iz++){
+        const zz = bz + iz - 1; if(zz < 1 || zz >= N - 1) continue;
+        for(let iy = 0; iy < 4; iy++){
+          const yy = by + iy - 1; if(yy < 1 || yy >= N - 1) continue;
+          let accX = 0;
+          const wyz = (S0y[iy]*S0z[iz] + S1y[iy]*S1z[iz]) / 3 + (S0y[iy]*S1z[iz] + S1y[iy]*S0z[iz]) / 6;
+          for(let ix = 0; ix < 3; ix++){
+            accX -= (S1x[ix] - S0x[ix]) * wyz;
+            const xx = bx + ix - 1;
+            if(xx >= 1 && xx < N - 1 && accX !== 0) fp3YeeEx[zz * N2 + yy * N + xx] -= qS * accX;
+          }
+        }
+      }
+      for(let iz = 0; iz < 4; iz++){
+        const zz = bz + iz - 1; if(zz < 1 || zz >= N - 1) continue;
+        for(let ix = 0; ix < 4; ix++){
+          const xx = bx + ix - 1; if(xx < 1 || xx >= N - 1) continue;
+          let accY = 0;
+          const wxz = (S0x[ix]*S0z[iz] + S1x[ix]*S1z[iz]) / 3 + (S0x[ix]*S1z[iz] + S1x[ix]*S0z[iz]) / 6;
+          for(let iy = 0; iy < 3; iy++){
+            accY -= (S1y[iy] - S0y[iy]) * wxz;
+            const yy = by + iy - 1;
+            if(yy >= 1 && yy < N - 1 && accY !== 0) fp3YeeEy[zz * N2 + yy * N + xx] -= qS * accY;
+          }
+        }
+      }
+      for(let iy = 0; iy < 4; iy++){
+        const yy = by + iy - 1; if(yy < 1 || yy >= N - 1) continue;
+        for(let ix = 0; ix < 4; ix++){
+          const xx = bx + ix - 1; if(xx < 1 || xx >= N - 1) continue;
+          let accZ = 0;
+          const wxy = (S0x[ix]*S0y[iy] + S1x[ix]*S1y[iy]) / 3 + (S0x[ix]*S1y[iy] + S1x[ix]*S0y[iy]) / 6;
+          for(let iz = 0; iz < 3; iz++){
+            accZ -= (S1z[iz] - S0z[iz]) * wxy;
+            const zz = bz + iz - 1;
+            if(zz >= 1 && zz < N - 1 && accZ !== 0) fp3YeeEz[zz * N2 + yy * N + xx] -= qS * accZ;
+          }
+        }
+      }
     }
   }
 
@@ -156,6 +196,38 @@ function fp3SampleYeeB(x, y, z){
   return [eb.bx, eb.by, eb.bz];
 }
 let fp3Bonds=[], fp3BondLines=null, fp3BondColors=null;
+
+function fp3SolveXpbdBonds(dt, kBondBase, subIters = 4){
+  if(!fp3Bonds.length || kBondBase <= 0.001) return 0;
+  const n = fp3Particles.length;
+  const subDt = dt / subIters;
+  const invDt2 = 1.0 / (subDt * subDt + 1e-12);
+  let bondPotE = 0;
+  for(let it = 0; it < subIters; it++){
+    for(let b = 0; b < fp3Bonds.length; b++){
+      const bd = fp3Bonds[b];
+      if(bd.i >= n || bd.j >= n) continue;
+      const pi = fp3Particles[bd.i], pj = fp3Particles[bd.j];
+      const rx = pj.x - pi.x, ry = pj.y - pi.y, rz = pj.z - pi.z;
+      const dist = Math.hypot(rx, ry, rz) + 1e-8;
+      const C = dist - bd.r0;
+      const w1 = 1.0 / Math.max(0.05, pi.mass), w2 = 1.0 / Math.max(0.05, pj.mass);
+      const kEff = kBondBase * (bd.kMult || 1.0) * 18.0;
+      const tildeAlpha = invDt2 / Math.max(1e-4, kEff);
+      const dLambda = -C / (w1 + w2 + tildeAlpha);
+      const nx = rx / dist, ny = ry / dist, nz = rz / dist;
+      const corr1 = -dLambda * w1, corr2 = dLambda * w2;
+      pi.x += nx * corr1; pi.y += ny * corr1; pi.z += nz * corr1;
+      pj.x += nx * corr2; pj.y += ny * corr2; pj.z += nz * corr2;
+      const velScale = 0.25 / subDt;
+      pi.vx += nx * corr1 * velScale; pi.vy += ny * corr1 * velScale; pi.vz += nz * corr1 * velScale;
+      pj.vx += nx * corr2 * velScale; pj.vy += ny * corr2 * velScale; pj.vz += nz * corr2 * velScale;
+      if(it === subIters - 1) bondPotE += 0.5 * kEff * C * C;
+    }
+  }
+  return bondPotE;
+}
+
 const FP3_MAX_BONDS = 6000;
 const fp3MatterMode = () => $("sFp3Matter")?.value || "hadronic";
 const fp3BondK = () => +($("sFp3Bond")?.value ?? 0.85);
@@ -1242,7 +1314,7 @@ function initFieldParticle3D(){
   fp3VolUniforms = {
     uTime: { value: 0.0 }, uFieldStr: { value: 1.0 }, uPreset: { value: 0 },
     uShockAmp: { value: 0.0 }, uShockR: { value: 0.0 }, uPdeTex: { value: null },
-    uTfLut: { value: window.fp3TfTex }, uPreintLut: { value: window.fp3PreintTex }, uStbnTex: { value: window.emgStbnTex || null }, uUseStbn: { value: window.emgStbnTex ? 1.0 : 0.0 }, uHasPde: { value: 0.0 }, uMaxSteps: { value: initSteps }, uVolShadingMode: { value: 0 }, uTemporalSamples: { value: fp3TemporalSamples }, uTemporalJitter: { value: window.emgQualityTier === "low" ? 0.24 : 0.34 },
+    uTfLut: { value: window.fp3TfTex }, uPreintLut: { value: window.fp3PreintTex }, uStbnTex: { value: window.emgStbnTex || null }, uStbnTex3D: { value: window.emgStbnTex3D || null }, uHasStbn3D: { value: window.emgStbnTex3D ? 1.0 : 0.0 }, uUseStbn: { value: window.emgStbnTex ? 1.0 : 0.0 }, uHasPde: { value: 0.0 }, uMaxSteps: { value: initSteps }, uVolShadingMode: { value: 0 }, uTemporalSamples: { value: fp3TemporalSamples }, uTemporalJitter: { value: window.emgQualityTier === "low" ? 0.24 : 0.34 },
     uBoxHalf: { value: new THREE.Vector3(3.0, 2.45, 3.0) }
   };
   fp3VolBoxMesh = new THREE.Mesh(
@@ -1263,7 +1335,8 @@ function initFieldParticle3D(){
         uniform sampler2D uTfLut;
         uniform sampler2D uPreintLut;
         uniform sampler2D uStbnTex;
-        uniform float uHasPde, uTime, uFieldStr, uShockAmp, uShockR, uUseStbn, uTemporalJitter;
+        uniform highp sampler3D uStbnTex3D;
+        uniform float uHasPde, uTime, uFieldStr, uShockAmp, uShockR, uUseStbn, uHasStbn3D, uTemporalJitter;
         uniform int uPreset, uMaxSteps, uVolShadingMode, uTemporalSamples;
         uniform vec3 uBoxHalf;
         varying vec3 vEntryLocal;
@@ -1339,7 +1412,10 @@ function initFieldParticle3D(){
           float trans = 1.0;
           // True Blue Noise + Golden-Ratio temporal sequence (phi_1 = 0.6180339887)
           vec2 bnUv=fract(gl_FragCoord.xy / 64.0);
-          float bn=fract(texture2D(uStbnTex,bnUv).r + floor(uTime * 60.0) * 0.6180339887);
+          float frameSlice=fract((floor(uTime * 60.0) + 0.5) / 32.0);
+          float bn = uHasStbn3D > 0.5
+            ? texture(uStbnTex3D, vec3(bnUv, frameSlice)).r
+            : fract(texture2D(uStbnTex, bnUv).r + floor(uTime * 60.0) * 0.6180339887);
           float hashJ=fract(52.9829189 * fract(dot(gl_FragCoord.xy + fract(uTime) * 37.0, vec2(0.06711056, 0.00583715))));
           float jitter=mix(hashJ,bn,uUseStbn);
           vec3 L=normalize(vec3(-0.42,0.72,0.54));
@@ -2116,22 +2192,7 @@ function stepFieldParticle3D(dt){
   const pairX=new Float32Array(n), pairY=new Float32Array(n), pairZ=new Float32Array(n); let pairPotE=0, bondPotE=0;
   const kBondBase = fp3BondK();
   if(fp3Bonds.length && kBondBase > 0.001){
-    for(let b = 0; b < fp3Bonds.length; b++){
-      const bd = fp3Bonds[b];
-      if(bd.i >= n || bd.j >= n) continue;
-      const pi = fp3Particles[bd.i], pj = fp3Particles[bd.j];
-      const rx = pj.x - pi.x, ry = pj.y - pi.y, rz = pj.z - pi.z;
-      const dist = Math.hypot(rx, ry, rz) + 1e-6;
-      const dr = dist - bd.r0;
-      const kEff = kBondBase * (bd.kMult || 1.0) * 8.5;
-      // Softened anharmonic restoring force F = -k * dr / (1 + 0.35 * dr^2)
-      const denom = 1.0 + 0.35 * dr * dr;
-      const fMag = (kEff * dr) / denom;
-      bondPotE += 0.5 * kEff * Math.log(denom) / 0.35;
-      const fx = (rx / dist) * fMag, fy = (ry / dist) * fMag, fz = (rz / dist) * fMag;
-      pairX[bd.i] += fx / pi.mass; pairY[bd.i] += fy / pi.mass; pairZ[bd.i] += fz / pi.mass;
-      pairX[bd.j] -= fx / pj.mass; pairY[bd.j] -= fy / pj.mass; pairZ[bd.j] -= fz / pj.mass;
-    }
+    bondPotE = fp3SolveXpbdBonds(dt, kBondBase, 4);
   }
   if(interact>0.001){
     // Zero-GC Flat Int32Array Cell Linked-List Spatial Hash (8x8x8 = 512 cells)

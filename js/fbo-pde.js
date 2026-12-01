@@ -678,13 +678,28 @@ function fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseD
 
   // Non-blocking Asynchronous WebGL2 PBO + fenceSync readback (zero GPU pipeline stall)
   if(window.fp3NeedsCpuReadback){
-    if(!gpu.pbo){
+    if(!gpu.pbo && typeof gl.PIXEL_PACK_BUFFER !== "undefined" && typeof gl.fenceSync === "function"){
       gpu.pbo = gl.createBuffer();
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, gpu.pbo);
       gl.bufferData(gl.PIXEL_PACK_BUFFER, packBuf.byteLength, gl.STREAM_READ);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       gpu.pboFence = null;
     }
+    if(!gpu.pbo){
+      gl.bindFramebuffer(gl.FRAMEBUFFER, src.fbo);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, packBuf);
+      for(let iz = 0; iz < N; iz++){
+        const tx = iz & 3, ty = iz >> 2, zOff = iz * N2;
+        for(let iy = 0; iy < N; iy++){
+          const yOff = zOff + iy * N, rowBase = ((ty * N + iy) * W + tx * N) * 4;
+          for(let ix = 0; ix < N; ix++){
+            const i = yOff + ix, o = rowBase + ix * 4;
+            fp3PdeU[i] = packBuf[o]; fp3PdeV[i] = packBuf[o+1];
+          }
+        }
+      }
+      window.fp3NeedsCpuReadback = false;
+    } else {
     if(gpu.pboFence){
       const status = gl.clientWaitSync(gpu.pboFence, 0, 0);
       if(status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED){
@@ -714,6 +729,7 @@ function fp3StepPdeGpu(subSteps, hdt, c2, m2, lam, invDx2, invDy2, invDz2, baseD
       gl.flush();
     }
     window.fp3NeedsCpuReadback = false;
+    }
   }
 
   gl.bindTexture(gl.TEXTURE_2D, null);

@@ -285,7 +285,10 @@ function init3DCore(){
     resize3D();
   });
   orbit = new THREE.OrbitControls(camera, renderer.domElement);
-  orbit.enableDamping = true; orbit.dampingFactor = 0.05; orbit.minDistance = 4.2; orbit.maxDistance = 28.0;
+  orbit.enableDamping = true; orbit.dampingFactor = 0.05; orbit.minDistance = 4.2; orbit.maxDistance = 42.0;
+  orbit.target.set(0, 0, 0);
+  camera.position.set(6.825, 4.8, 13.2);
+  orbit.update();
   camGoalPos = new THREE.Vector3(9.9, 4.8, 13.2); camGoalLook = new THREE.Vector3(0, 0, 0);
   orbit.addEventListener("start", () => { camTrans = false; });
 

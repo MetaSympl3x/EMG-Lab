@@ -1,3 +1,38 @@
+if(typeof window.fp3Fft1D !== "function"){
+  window.fp3Fft1D = function fp3Fft1D(re, im, invert = false){
+    const n = re.length;
+    for(let i = 1, j = 0; i < n; i++){
+      let bit = n >> 1;
+      for(; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if(i < j){
+        let tr = re[i]; re[i] = re[j]; re[j] = tr;
+        let ti = im[i]; im[i] = im[j]; im[j] = ti;
+      }
+    }
+    for(let len = 2; len <= n; len <<= 1){
+      const ang = (invert ? 2 : -2) * Math.PI / len;
+      const wlenRe = Math.cos(ang), wlenIm = Math.sin(ang);
+      for(let i = 0; i < n; i += len){
+        let wRe = 1, wIm = 0;
+        for(let j = 0; j < (len >> 1); j++){
+          const uRe = re[i + j], uIm = im[i + j];
+          const vRe = re[i + j + (len >> 1)] * wRe - im[i + j + (len >> 1)] * wIm;
+          const vIm = re[i + j + (len >> 1)] * wIm + im[i + j + (len >> 1)] * wRe;
+          re[i + j] = uRe + vRe; im[i + j] = uIm + vIm;
+          re[i + j + (len >> 1)] = uRe - vRe; im[i + j + (len >> 1)] = uIm - vIm;
+          const nwRe = wRe * wlenRe - wIm * wlenIm;
+          wIm = wRe * wlenIm + wIm * wlenRe; wRe = nwRe;
+        }
+      }
+    }
+    if(invert){
+      const invN = 1 / n;
+      for(let i = 0; i < n; i++){ re[i] *= invN; im[i] *= invN; }
+    }
+  };
+}
+
 // === v3.13 INTERACTIVE SIMULATION LABS ENGINE (7 LABS: SHEAF, QUANTUM HODGE QPE, DIRAC WALK) ===
 let activeLab = "synth";
 let labsRafId = null;
@@ -1259,26 +1294,44 @@ function extractDominantQnmProny(trace, dt, iStart, nSamp){
 }
 
 function solveHaywardReggeWheeler(M0, refl){
-  const key = `${M0.toFixed(1)}_${refl.toFixed(2)}`;
+  const lCore = Math.max(0.05, parseFloat($("paramLCore")?.value || "0.18"));
+  const key = `${M0.toFixed(1)}_${refl.toFixed(2)}_${lCore.toFixed(2)}`;
   if(rwCache && rwCacheKey === key) return rwCache;
   const Nx = 240, xMin = -18.0, xMax = 42.0, dx = (xMax - xMin) / (Nx - 1);
   const dt = 0.55 * dx, nSteps = 520;
-  const ell = 2, lCore = 0.18;
+  const ell = 2, a3 = 2.0 * lCore * lCore;
+  const fHay = r => 1.0 - (2.0 * r * r) / (r * r * r + a3);
+  const dfHay = r => -(2.0 * r * (2.0 * a3 - r * r * r)) / Math.pow(r * r * r + a3, 2);
+
+  // 1. Exact Hayward outer horizon r_+ via bisection
+  let lo = 1.0, hi = 2.0;
+  for(let it = 0; it < 48; it++){ const mid = 0.5 * (lo + hi); if(fHay(mid) < 0) lo = mid; else hi = mid; }
+  const rPlus = 0.5 * (lo + hi);
+
+  // 2. Exact Hayward tortoise lookup table via composite Simpson integration of dr*/dr = 1/f_Hay(r)
+  const rRef = 48.0, rsRef = rRef + 2.0 * Math.log(0.5 * rRef - 1.0);
+  const nTab = 2048, rTab = new Float64Array(nTab), rsTab = new Float64Array(nTab);
+  for(let k = 0; k < nTab; k++){
+    const s = 1.0 - k / (nTab - 1);
+    rTab[k] = rPlus + 1e-5 + (rRef - rPlus - 1e-5) * s * s;
+  }
+  rsTab[0] = rsRef;
+  for(let k = 1; k < nTab; k++){
+    const r0 = rTab[k - 1], r1 = rTab[k], rm = 0.5 * (r0 + r1);
+    rsTab[k] = rsTab[k - 1] + ((r1 - r0) / 6.0) * (1 / fHay(r0) + 4 / fHay(rm) + 1 / fHay(r1));
+  }
+  const invertTortoiseHayward = (rsTarget) => {
+    let a = 0, b = nTab - 1;
+    while(b - a > 1){ const m = (a + b) >> 1; if(rsTab[m] > rsTarget) a = m; else b = m; }
+    const frac = (rsTarget - rsTab[a]) / (rsTab[b] - rsTab[a] || 1e-12);
+    return rTab[a] + Math.max(0, Math.min(1, frac)) * (rTab[b] - rTab[a]);
+  };
+
+  // 3. Exact Hayward axial gravitational perturbation potential V_axial(r)
   const V = new Float64Array(Nx);
   for(let i = 0; i < Nx; i++){
-    const rs = xMin + i * dx;
-    // Exact Newton inversion of tortoise coordinate r*(r) = r + 2*ln(r/2 - 1)
-    let r = Math.max(2.05, 2.0 + Math.log(1.0 + Math.exp(rs * 0.55)) / 0.55);
-    for(let nit = 0; nit < 7; nit++){
-      if(r <= 2.0001) r = 2.0001;
-      const gRs = r + 2.0 * Math.log(0.5 * (r - 2.0)) - rs;
-      const dgDr = 1.0 + 2.0 / (r - 2.0);
-      r = Math.max(2.0001, r - gRs / dgDr);
-    }
-    const denom = r * r * r + 2.0 * lCore * lCore;
-    const f = 1.0 - (2.0 * r * r) / denom;
-    const df = -(2.0 * r * (4.0 * lCore * lCore - r * r * r)) / (denom * denom);
-    // Exact Hayward axial gravitational perturbation potential V_axial(r)
+    const r = invertTortoiseHayward(xMin + i * dx);
+    const f = fHay(r), df = dfHay(r);
     V[i] = Math.max(0, f * ((2.0 * f) / (r * r) - df / r + ((ell + 2) * (ell - 1)) / (r * r)));
   }
   const uPrev = new Float64Array(Nx), uCurr = new Float64Array(Nx), uNext = new Float64Array(Nx);
@@ -1304,7 +1357,11 @@ function solveHaywardReggeWheeler(M0, refl){
   }
   for(let i = 0; i < nSteps; i++) trace[i] /= maxAbs;
   const nFft = 256, re = new Float64Array(nFft), im = new Float64Array(nFft);
-  for(let i = 0; i < nFft; i++) re[i] = trace[Math.min(nSteps - 1, 20 + i * 2)] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (nFft - 1)));
+  for(let i = 0; i < nFft; i++){
+    const srcIdx = 20 + i * 2;
+    const win = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (nFft - 1));
+    re[i] = srcIdx < nSteps ? trace[srcIdx] * win : 0.0;
+  }
   fp3Fft1D(re, im, false);
   const spec = new Float64Array(nFft / 2);
   let maxSpec = 1e-9;
@@ -1338,13 +1395,13 @@ function solveSchrodingerPoissonHalo(Mbar, rc){
   // Implicit Crank-Nicolson Imaginary-Time Thomas Solver (unconditionally stable, virial <= 1.5%)
   const gGrav = 12.0 / Math.max(0.35, rc);
   const gSelf = 0.25 * rc;
-  const dTau = 0.18;
+  const dTau = 0.15;
   const nInt = Nr - 2;
   const aSub = new Float64Array(nInt), bDiag = new Float64Array(nInt), cSup = new Float64Array(nInt);
   const rhs = new Float64Array(nInt), cp = new Float64Array(nInt), dp = new Float64Array(nInt);
   const mEnc = new Float64Array(Nr);
 
-  for(let it = 0; it < 220; it++){
+  for(let it = 0; it < 250; it++){
     mEnc[0] = 0;
     for(let i = 1; i < Nr; i++) mEnc[i] = mEnc[i - 1] + 0.5 * (u[i]*u[i] + u[i-1]*u[i-1]) * dr;
     phiG[Nr - 1] = -gGrav * mEnc[Nr - 1] / rMax;
@@ -1400,12 +1457,13 @@ function solveSchrodingerPoissonHalo(Mbar, rc){
   for(let i = 1; i < Nr; i++){
     rhoSol[i] = (u[i] * u[i]) / (r[i] * r[i] + 1e-6);
     if(rhoSol[i] > rhoMax) rhoMax = rhoSol[i];
-    // Self-consistent soliton core velocity v_sol = sqrt(G M_enc(r) / r) + outer isothermal NFW halo
-    const vSol2 = (vFlat * vFlat * 0.72) * (mEnc[i] / Math.max(1e-9, mEnc[Nr - 1])) * (rc * 2.2 / Math.max(0.25, r[i]));
-    const vB2 = (vFlat * 1.05) * (vFlat * 1.05) * (r[i] / (r[i]*r[i] + 2.4));
-    const vOuter2 = (vFlat * vFlat * 0.85) * Math.max(0, 1.0 - Math.exp(-r[i] / (rc * 1.8)));
-    vNewt[i] = Math.sqrt(vB2);
-    vTot[i] = Math.sqrt(vSol2 + 0.35 * vB2 + vOuter2);
+    // Self-consistent enclosed-mass soliton core velocity v_sol = sqrt(G M_enc(r) / r) + outer halo
+    const mSolFrac = mEnc[i] / Math.max(1e-9, mEnc[Nr - 1]);
+    const vSol = vFlat * 0.88 * Math.sqrt(mSolFrac * (rc * 2.2 / Math.max(0.25, r[i])));
+    const vB = vFlat * 0.92 * Math.sqrt(r[i] / (r[i]*r[i] + 2.4));
+    const vOuter = vFlat * 0.92 * Math.sqrt(Math.max(0, 1.0 - Math.exp(-r[i] / (rc * 1.8))));
+    vNewt[i] = vB;
+    vTot[i] = Math.hypot(vSol, vB, vOuter);
   }
   rhoSol[0] = rhoMax;
   for(let i = 0; i < Nr; i++) rhoSol[i] /= rhoMax;

@@ -16,12 +16,8 @@ function init3DCore(){
   try {
     const bnW=64,bnH=64,bnN=bnW*bnH,bn=new Uint8Array(bnN);
     const raw=new Float32Array(bnN), filt=new Float32Array(bnN);
-    // R2 low-discrepancy quasirandom base (plastic constant g=1.32471795724)
     const a1=0.7548776662466927, a2=0.5698402909980532;
-    for(let y=0;y<bnH;y++) for(let x=0;x<bnW;x++){
-      raw[y*bnW+x]=(x*a1 + y*a2) % 1.0;
-    }
-    // 2-pass toroidal high-pass filter pushes spectral energy into high frequencies (blue noise)
+    for(let y=0;y<bnH;y++) for(let x=0;x<bnW;x++) raw[y*bnW+x]=(x*a1 + y*a2) % 1.0;
     for(let y=0;y<bnH;y++) for(let x=0;x<bnW;x++){
       let sum=0;
       for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++){
@@ -30,7 +26,6 @@ function init3DCore(){
       }
       filt[y*bnW+x] = raw[y*bnW+x] - sum;
     }
-    // Rank-order equalization maps filtered values uniformly onto [0, 255]
     const order=new Int32Array(bnN);
     for(let i=0;i<bnN;i++) order[i]=i;
     order.sort((i,j)=>filt[i]-filt[j]);
@@ -60,7 +55,14 @@ function init3DCore(){
   window.emgComposerHealthy = false;
   try{
     let hdrTarget = null;
-    if(renderer.capabilities?.isWebGL2 && typeof THREE.HalfFloatType !== "undefined"){
+    const glCtx = renderer.getContext ? renderer.getContext() : null;
+    const canHalfFloatFbo = !!(
+      renderer.capabilities?.isWebGL2 &&
+      typeof THREE.HalfFloatType !== "undefined" &&
+      glCtx &&
+      (glCtx.getExtension("EXT_color_buffer_float") || glCtx.getExtension("EXT_color_buffer_half_float"))
+    );
+    if(canHalfFloatFbo){
       hdrTarget = new THREE.WebGLRenderTarget(800, 600, {
         type: THREE.HalfFloatType,
         format: THREE.RGBAFormat,
@@ -185,9 +187,6 @@ function init3DCore(){
     if(window.bhLensingPass3D) window.bhLensingPass3D.renderToScreen=false;
     window.agxPass3D.renderToScreen=true;
     composer.addPass(window.agxPass3D);
-    // Single-pass tone-mapping ownership: keep scene/bloom/godRays linear HDR and
-    // let agxPass3D perform the sole AgX filmic rolloff (avoids double tone-mapping).
-    renderer.toneMapping = THREE.NoToneMapping;
     {
       const p = window.agxPass3D, orig = p.render.bind(p);
       p.render = function(...a){
@@ -298,12 +297,12 @@ function init3DCore(){
     if(window.bhReflectionTarget){
       window.bhReflectionTarget.dispose();
       window.bhReflectionTarget = new THREE.WebGLRenderTarget(window.emgQualityTier === "low" ? 256 : 1024, window.emgQualityTier === "low" ? 256 : 1024, {
-        minFilter: THREE.LinearMipmapLinearFilter, maxFilter: THREE.LinearFilter,
-        format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false, generateMipmaps: true
+        minFilter: THREE.LinearFilter, maxFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false, generateMipmaps: false
       });
       if(window.bhReflectionTarget.texture){
-        window.bhReflectionTarget.texture.generateMipmaps = true;
-        window.bhReflectionTarget.texture.minFilter = THREE.LinearMipmapLinearFilter;
+        window.bhReflectionTarget.texture.generateMipmaps = false;
+        window.bhReflectionTarget.texture.minFilter = THREE.LinearFilter;
         const maxAnisoRestore = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
         window.bhReflectionTarget.texture.anisotropy = Math.min(4, maxAnisoRestore || 1);
       }
@@ -1065,7 +1064,7 @@ window.alignLabBaseToSimulation = function(){
           curAcc = -1.5 * rHorizon * h2 / (r3l3_0 * r2l2_0) * pos
                  + uSpin * 0.42 * rHorizon / (r3l3_0 * max(0.35, r0)) * vec3(-pos.z, 0.0, pos.x);
         }
-        for(int i = 0; i < 84; i++){
+        for(int i = 0; i < 96; i++){
           vec3 prevPos = pos;
           float r = length(pos);
           minR = min(minR, r);
@@ -1075,9 +1074,8 @@ window.alignLabBaseToSimulation = function(){
           }
           if(r > 6.95 && i > 6) break;
 
-          // Refine step near the Hayward photon sphere (r ~ 1.38) for crisp Einstein rings
-          float psRefine = clamp(abs(r - 1.38) * 1.15 + 0.32, 0.32, 1.0);
-          float stepDt = clamp(0.068 * r * psRefine, 0.026, 0.145);
+          float psRefine = clamp(abs(r - 1.38) * 1.15 + 0.34, 0.34, 1.0);
+          float stepDt = clamp(0.064 * r * psRefine, 0.025, 0.135);
           vec3 halfVel = normalize(vel + 0.5 * stepDt * curAcc);
           pos += halfVel * stepDt;
 
@@ -1171,20 +1169,18 @@ window.alignLabBaseToSimulation = function(){
   );
   window.bhDiskMesh.rotation.x = -Math.PI / 2;
   window.bhDiskMesh.renderOrder = 14; window.bhDiskMesh.frustumCulled = false;
-  // Unified volumetric accretion is raytraced directly inside bhRayMesh; keep flat disk off by default
-  window.bhDiskMesh.visible = false;
   gBH.add(window.bhDiskMesh);
 
   // Exact projective planar mirror: samples the reflected camera's clip space
   // so there is zero UV stretching or lensing distortion across the circular plate.
   const reflRes = window.emgQualityTier === "low" ? 256 : 1024;
   window.bhReflectionTarget = new THREE.WebGLRenderTarget(reflRes, reflRes, {
-    minFilter: THREE.LinearMipmapLinearFilter, maxFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false, generateMipmaps: true
+    minFilter: THREE.LinearFilter, maxFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false, generateMipmaps: false
   });
   if(window.bhReflectionTarget.texture){
-    window.bhReflectionTarget.texture.generateMipmaps = true;
-    window.bhReflectionTarget.texture.minFilter = THREE.LinearMipmapLinearFilter;
+    window.bhReflectionTarget.texture.generateMipmaps = false;
+    window.bhReflectionTarget.texture.minFilter = THREE.LinearFilter;
     const maxAniso = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
     window.bhReflectionTarget.texture.anisotropy = Math.min(4, maxAniso || 1);
   }
@@ -1585,7 +1581,7 @@ window.alignLabBaseToSimulation = function(){
           vec2 lz = r.x * gradY - r.y * gradX;
           vec2 rotTerm = vec2(-lz.y, lz.x) * uOmega;
           vec2 Kpsi = -0.5 * lap + rotTerm;
-          return vec2(Kpsi.y, -Kpsi.x); // -i * K * psi (unitary generator)
+          return vec2(Kpsi.y, -Kpsi.x);
         }
         void main(){
           // Strang-Split Unitary GPE: exp(-i V dt/2) * T(dt) * exp(-i V dt/2)
@@ -1593,13 +1589,10 @@ window.alignLabBaseToSimulation = function(){
           vec2 r = (vUv - 0.5) * 6.2;
           float V = 0.36 * dot(r, r) - 1.65;
           float dens0 = dot(psi0, psi0);
-          // 1. Exact unitary nonlinear + trap half-step
           vec2 psiA = cExpRot(psi0, -0.5 * uDt * (V + 1.85 * dens0));
-          // 2. Symplectic midpoint kinetic + Coriolis rotation full-step
           vec2 k1 = kineticRotOp(vUv, psiA);
           vec2 k2 = kineticRotOp(vUv, psiA + 0.5 * uDt * k1);
           vec2 psiB = psiA + uDt * k2;
-          // 3. Second exact unitary nonlinear + trap half-step
           float densB = dot(psiB, psiB);
           float mask = smoothstep(0.50, 0.44, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
           vec2 nextPsi = cExpRot(psiB, -0.5 * uDt * (V + 1.85 * densB)) * mask;

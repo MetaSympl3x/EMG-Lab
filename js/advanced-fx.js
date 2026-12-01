@@ -47,9 +47,7 @@ const godRaysFS = (n) => `precision highp float;
       vec2 cuv = clamp(uv, 0.001, 0.999);
       vec3 s = texture2D(tDiffuse, cuv).rgb;
       float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
-      // Karis-style highlight compression prevents firefly streaks from sub-pixel particles
-      float w = smoothstep(0.40, 1.10, l) / (1.0 + l * 0.65);
-      acc += s * w * illum;
+      acc += s * smoothstep(0.42, 0.95, l) * illum;
       illum *= uDecay;
     }
     acc /= ${n}.0;
@@ -166,10 +164,11 @@ function makePhotonGpu(){
   const iScr = NX - PML - 4;
   const slitSep = 1.8, slitW = 0.30;
 
-  const hasLin = !!gl.getExtension("OES_texture_float_linear");
+  // Vertex-shader FloatType textures require NearestFilter on many WebGL2/ANGLE GPUs;
+  // smooth bilinear filtering is evaluated explicitly in the vertex shader below.
   const rtOpts = {
-    minFilter: hasLin ? THREE.LinearFilter : THREE.NearestFilter,
-    magFilter: hasLin ? THREE.LinearFilter : THREE.NearestFilter,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
     format: THREE.RGBAFormat, type: THREE.FloatType,
     depthBuffer: false, stencilBuffer: false, generateMipmaps: false
   };
@@ -285,9 +284,21 @@ function makePhotonGpu(){
       varying float vE, vM;
       varying vec3 vW;
       varying vec2 vUv;
+      float sampleBilinearE(vec2 u){
+        vec2 sz = vec2(${NX}.0, ${NY}.0);
+        vec2 p = clamp(u * sz - 0.5, vec2(0.0), sz - 1.001);
+        vec2 i = floor(p), f = p - i;
+        vec2 uv00 = (i + 0.5) / sz;
+        vec2 dx = vec2(1.0 / sz.x, 0.0), dy = vec2(0.0, 1.0 / sz.y);
+        float a = texture2D(uState, uv00).r;
+        float b = texture2D(uState, uv00 + dx).r;
+        float c = texture2D(uState, uv00 + dy).r;
+        float d = texture2D(uState, uv00 + dx + dy).r;
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
       void main(){
         vUv = uv;
-        vE = texture2D(uState, uv).r;
+        vE = sampleBilinearE(uv);
         vM = texture2D(uMask, uv).r;
         vec3 pos = position;
         pos.z += clamp(vE * 0.42, -0.95, 0.95);

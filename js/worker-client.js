@@ -8,115 +8,65 @@ const pbState = { playing: false, frame: 2, maxFrame: 2, timer: null };
 const hitState = { panelA: [], panelB: null, panelC: [], panelD: [] };
 
 const $ = id => document.getElementById(id);
-let logEventsData = [];
-const MAX_LOG_EVENTS = 1000;
-let activeLogFilter = "all";
-let logRenderScheduled = false;
-
-function scheduleLogRender(){
-  if(logRenderScheduled) return;
-  logRenderScheduled = true;
-  requestAnimationFrame(() => {
-    logRenderScheduled = false;
-    renderLogLedger();
-  });
-}
+let logEventsData=[];
+let activeLogFilter="all";
 
 function logEvent(msg, cls=""){
-  const el = $("events");
-  if(el){
-    const line = document.createElement("div");
-    if(cls) line.style.color = cls==="ok" ? "var(--emerald)" : cls==="err" ? "var(--crimson)" : cls==="info" ? "var(--cyan)" : "";
-    line.textContent = msg;
-    el.appendChild(line);
-    while(el.childNodes.length > 400) el.removeChild(el.firstChild);
-    el.scrollTop = el.scrollHeight;
-  }
+  const el=$("events");
+  const line=document.createElement("div");
+  if(cls) line.style.color = cls==="ok"? "var(--emerald)": cls==="err"? "var(--crimson)": cls==="info"? "var(--cyan)": "";
+  line.textContent = msg;
+  el.appendChild(line); el.scrollTop = el.scrollHeight;
 
-  logEventsData.push({ msg: String(msg), cls: cls || "neutral", time: new Date().toLocaleTimeString() });
-  if(logEventsData.length > MAX_LOG_EVENTS){
-    logEventsData.splice(0, logEventsData.length - MAX_LOG_EVENTS);
-  }
-  scheduleLogRender();
+  logEventsData.push({msg:String(msg), cls:cls||"neutral", time:new Date().toLocaleTimeString()});
+  renderLogLedger();
 }
-
 function renderLogLedger(){
-  const body = $("logTableBody"); if(!body) return;
-  const frag = document.createDocumentFragment();
-  const rows = logEventsData.filter(e => activeLogFilter === "all" || e.cls === activeLogFilter);
-  const startOffset = Math.max(0, rows.length - 250);
-  for(let idx = startOffset; idx < rows.length; idx++){
-    const e = rows[idx];
-    const tr = document.createElement("tr");
-    const type = e.cls === "ok" ? "PASS" : e.cls === "err" ? "ERROR" : e.cls === "info" ? "INFO" : "EVENT";
-    const parts = e.msg.split(" — ");
-    const event = parts[0] || e.msg;
-    const detail = parts.slice(1).join(" — ") || e.msg;
-
-    const tdNum = document.createElement("td"); tdNum.className = "col-num"; tdNum.textContent = String(idx + 1);
-    const tdTime = document.createElement("td"); tdTime.className = "col-type"; tdTime.textContent = e.time;
-    const tdStatus = document.createElement("td"); tdStatus.className = "col-status";
-    const badge = document.createElement("span"); badge.className = `log-status ${e.cls}`; badge.textContent = type;
-    tdStatus.appendChild(badge);
-    const tdEv = document.createElement("td"); tdEv.className = "col-event"; tdEv.textContent = event;
-    const tdDet = document.createElement("td"); tdDet.className = "col-detail"; tdDet.textContent = detail;
-
-    tr.append(tdNum, tdTime, tdStatus, tdEv, tdDet);
-    frag.appendChild(tr);
-  }
-  body.replaceChildren(frag);
-  const n = logEventsData.length;
-  const countEl = $("logCount");
-  if(countEl) countEl.textContent = n + " event" + (n === 1 ? "" : "s");
+  const body=$("logTableBody"); if(!body) return;
+  body.innerHTML="";
+  const rows=logEventsData.filter(e=>activeLogFilter==="all" || e.cls===activeLogFilter);
+  rows.forEach((e,i)=>{
+    const tr=document.createElement("tr");
+    const type=e.cls==="ok"?"PASS":e.cls==="err"?"ERROR":e.cls==="info"?"INFO":"EVENT";
+    const parts=e.msg.split(" — ");
+    const event=parts[0]||e.msg;
+    const detail=parts.slice(1).join(" — ")||e.msg;
+    tr.innerHTML=`<td class="col-num">${i+1}</td><td class="col-type">${e.time}</td><td class="col-status"><span class="log-status ${e.cls}">${type}</span></td><td class="col-event"></td><td class="col-detail"></td>`;
+    tr.querySelector(".col-event").textContent=event;
+    tr.querySelector(".col-detail").textContent=detail;
+    body.appendChild(tr);
+  });
+  const n=logEventsData.length; $("logCount").textContent=n+" event"+(n===1?"":"s");
 }
-
-document.addEventListener("click", e => {
-  const b = e.target.closest("[data-log-filter]"); if(!b) return;
-  activeLogFilter = b.dataset.logFilter;
-  document.querySelectorAll(".log-filter").forEach(x => x.classList.toggle("on", x === b));
+document.addEventListener("click",e=>{
+  const b=e.target.closest("[data-log-filter]"); if(!b) return;
+  activeLogFilter=b.dataset.logFilter;
+  document.querySelectorAll(".log-filter").forEach(x=>x.classList.toggle("on",x===b));
   renderLogLedger();
 });
 
-let toastTimer = null;
 function toast(msg){
-  const t = $("toast"); if(!t) return;
-  t.textContent = msg; t.classList.add("show");
-  if(toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 2800);
+  const t=$("toast"); t.textContent=msg; t.classList.add("show");
+  setTimeout(()=>t.classList.remove("show"), 2800);
 }
 function setStatus(text, kind=""){
-  const s = $("statusPill"); if(!s) return;
-  s.textContent = text; s.className = "glass-pill"; if(kind) s.classList.add(kind);
+  const s=$("statusPill"); s.textContent=text; s.className="glass-pill"; if(kind) s.classList.add(kind);
 }
 function setBusy(b){
-  running = b;
-  ["btnSelf","btnSmoke","btnBench","btnViz","btnExtTheory","btnFullAudit","btnAudit"].forEach(id => {
-    const el = $(id); if(el) el.disabled = b || !workerReady;
+  running=b;
+  ["btnSelf","btnSmoke","btnBench","btnViz","btnExtTheory","btnFullAudit","btnAudit"].forEach(id=>{
+    const el=$(id); if(el) el.disabled = b || !workerReady;
   });
-  const stopBtn = $("btnStop");
-  if(stopBtn) stopBtn.disabled = !b;
+  $("btnStop").disabled=!b;
 }
-
-// Batched rAF modal log updater (prevents layout thrashing during high-volume stdout)
-const MAX_AUDIT_CHARS = 320000;
-let modalFlushScheduled = false;
 function appendModal(){
-  if(lastAuditText.length > MAX_AUDIT_CHARS){
-    lastAuditText = "…[truncated earlier output]…\n" + lastAuditText.slice(-MAX_AUDIT_CHARS);
-  }
-  if(modalFlushScheduled) return;
-  modalFlushScheduled = true;
-  requestAnimationFrame(() => {
-    modalFlushScheduled = false;
-    const body = $("auditModalBody");
-    if(!body) return;
-    body.textContent = lastAuditText;
-    body.scrollTop = body.scrollHeight;
-  });
+  const body=$("auditModalBody");
+  if(!body) return;
+  body.textContent = lastAuditText;
+  body.scrollTop = body.scrollHeight;
 }
 
-/* ---- Cache API status check & management for Pyodide CDN assets ---- */
-const PYODIDE_CACHE_NAME = "emg-pyodide-v0.27.5";
+/* ---- Cache API status check for Pyodide CDN assets ---- */
 async function checkCacheStatus(){
   const tag = $("cacheStatusTag");
   if(!tag) return;
@@ -125,14 +75,7 @@ async function checkCacheStatus(){
     return;
   }
   try{
-    // Prune obsolete Pyodide cache versions automatically
-    const allKeys = await caches.keys();
-    for(const k of allKeys){
-      if(k.startsWith("emg-pyodide-") && k !== PYODIDE_CACHE_NAME){
-        caches.delete(k).catch(() => {});
-      }
-    }
-    const cache = await caches.open(PYODIDE_CACHE_NAME);
+    const cache = await caches.open("emg-pyodide-v0.27.5");
     const keys = await cache.keys();
     if(keys.length > 0){
       tag.textContent = `CACHE: WARM (${keys.length} FILES)`;
@@ -145,16 +88,9 @@ async function checkCacheStatus(){
     tag.textContent = "CACHE: UNSUPPORTED";
   }
 }
-window.clearPyodideCache = async function(){
-  if(!("caches" in window)) return false;
-  const ok = await caches.delete(PYODIDE_CACHE_NAME);
-  await checkCacheStatus();
-  toast(ok ? "Cleared Pyodide Cache API" : "Pyodide cache already empty");
-  return ok;
-};
 checkCacheStatus();
 
-/* ---- Upgraded Web Worker with Cache API, Batch Stdout, Heartbeat & Transferables ---- */
+/* ---- Web Worker with Cache API Interceptor ---- */
 const WORKER_CODE = `
 const CACHE_NAME = "emg-pyodide-v0.27.5";
 const origFetch = self.fetch.bind(self);
@@ -188,28 +124,8 @@ self.fetch = async (input, init) => {
 
 let pyodide = null;
 
-// Coalesced stdout/stderr stream buffer (flushes every ~32ms so tight Python loops
-// do not saturate postMessage structured-clone overhead)
-let outBuf = "";
-let outTimer = null;
-function flushLogs(){
-  if(outTimer){ clearTimeout(outTimer); outTimer = null; }
-  if(!outBuf) return;
-  const chunk = outBuf;
-  outBuf = "";
-  self.postMessage({ type: "stdout", text: chunk });
-}
-function queueLog(line){
-  outBuf += line + "\\n";
-  if(outBuf.length >= 4096){
-    flushLogs();
-  } else if(!outTimer){
-    outTimer = setTimeout(flushLogs, 32);
-  }
-}
-
 function b64ToUtf8(b64){
-  const clean = String(b64 || "").replace(/\\s+/g, "");
+  const clean = String(b64 || "").replace(/\s+/g, "");
   const bin = atob(clean);
   const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
   return new TextDecoder("utf-8").decode(bytes);
@@ -249,19 +165,14 @@ async function ensurePyodideLoaded(){
 
 self.onmessage = async (ev) => {
   const msg = ev.data || {};
-  if(msg.type === "ping"){
-    self.postMessage({ type: "pong", ts: msg.ts || Date.now() });
-    return;
-  }
-
   if(msg.type === "boot"){
     try{
       self.postMessage({type:"progress", status:"loading Pyodide...", log:"Loading Pyodide runtime in Web Worker (Cache API enabled)...", cls:"info"});
       const activeIndexUrl = await ensurePyodideLoaded();
       pyodide = await loadPyodide({
         indexURL: activeIndexUrl,
-        stdout: s => queueLog(s),
-        stderr: s => queueLog(s),
+        stdout: s => self.postMessage({type:"stdout", text: s + String.fromCharCode(10)}),
+        stderr: s => self.postMessage({type:"stderr", text: s + String.fromCharCode(10)}),
       });
       self.postMessage({type:"progress", status:"loading numpy+scipy...", log:"Loading numpy + scipy in Worker...", cls:"info"});
       await pyodide.loadPackage(["numpy", "scipy"]);
@@ -280,79 +191,27 @@ with open("emg_audit.py","r",encoding="utf-8") as f:
 globals()["emg"] = emg
 print("module keys sample:", [k for k in ("run_visual_simulation","EmbeddedPhaseTests","two_site_dmrg") if hasattr(emg,k)])
 \`);
-      flushLogs();
       self.postMessage({type:"booted"});
     }catch(err){
-      flushLogs();
       self.postMessage({type:"boot_error", error: String(err)});
     }
     return;
   }
 
   if(msg.type === "run"){
-    const { id, code, globals: inGlobals } = msg;
+    const {id, code} = msg;
     try{
       if(!pyodide) throw new Error("Pyodide worker not initialized");
-      if(inGlobals && typeof inGlobals === "object"){
-        for(const [k, v] of Object.entries(inGlobals)){
-          pyodide.globals.set(k, v);
-        }
-      }
       const res = await pyodide.runPythonAsync(code);
-      flushLogs();
-
-      // Zero-copy Transferable ArrayBuffer support when Python returns a dict with __transfer_buffers__
-      const transferList = [];
-      let outVal = null;
-      if(res !== undefined && res !== null){
-        if(typeof res === "object" && typeof res.toJs === "function"){
-          const jsObj = res.toJs({ dict_converter: Object.fromEntries });
-          if(typeof res.destroy === "function") res.destroy();
-          if(jsObj && typeof jsObj === "object" && jsObj.__transfer_buffers__){
-            for(const k of Object.keys(jsObj.__transfer_buffers__)){
-              const arr = jsObj.__transfer_buffers__[k];
-              if(arr && arr.buffer instanceof ArrayBuffer){
-                transferList.push(arr.buffer);
-              }
-            }
-            outVal = jsObj;
-          } else {
-            outVal = typeof jsObj === "string" ? jsObj : JSON.stringify(jsObj);
-          }
-        } else {
-          outVal = String(res);
-        }
-      }
-      self.postMessage({ type: "result", id, result: outVal }, transferList);
+      self.postMessage({type:"result", id, result: res === undefined || res === null ? null : String(res)});
     }catch(err){
-      flushLogs();
-      self.postMessage({ type: "error", id, error: String(err) });
+      self.postMessage({type:"error", id, error: String(err)});
     }
   }
 };
 `;
 
-let workerPingTimer = null;
-let workerLastPong = 0;
-
-function stopWorkerHeartbeat(){
-  if(workerPingTimer){
-    clearInterval(workerPingTimer);
-    workerPingTimer = null;
-  }
-}
-
-function startWorkerHeartbeat(){
-  stopWorkerHeartbeat();
-  workerLastPong = Date.now();
-  workerPingTimer = setInterval(() => {
-    if(!worker || !workerReady) return;
-    worker.postMessage({ type: "ping", ts: Date.now() });
-  }, 5000);
-}
-
 function createWorker(){
-  stopWorkerHeartbeat();
   if(worker){
     try{ worker.terminate(); }catch(_){}
     worker = null;
@@ -365,10 +224,6 @@ function createWorker(){
 
   worker.onmessage = (ev) => {
     const msg = ev.data || {};
-    if(msg.type === "pong"){
-      workerLastPong = Date.now();
-      return;
-    }
     if(msg.type === "progress"){
       if(msg.status) setStatus(msg.status, "busy");
       if(msg.log) logEvent(msg.log, msg.cls || "info");
@@ -377,7 +232,6 @@ function createWorker(){
       appendModal();
     }else if(msg.type === "booted"){
       workerReady = true;
-      startWorkerHeartbeat();
       $("mPy").textContent = "ready (worker)";
       $("mPy").className = "e";
       setStatus("ready", "ready");
@@ -390,7 +244,6 @@ function createWorker(){
       if(DATA && DATA.panel_a) renderAll();
     }else if(msg.type === "boot_error"){
       workerReady = false;
-      stopWorkerHeartbeat();
       $("mPy").textContent = "error";
       $("mPy").className = "r";
       setStatus("error", "err");
@@ -398,28 +251,18 @@ function createWorker(){
       logEvent(msg.error || "Worker boot failed", "err");
     }else if(msg.type === "result"){
       const p = pendingRequests.get(msg.id);
-      if(p){
-        if(p.timer) clearTimeout(p.timer);
-        pendingRequests.delete(msg.id);
-        p.resolve(msg.result);
-      }
+      if(p){ pendingRequests.delete(msg.id); p.resolve(msg.result); }
     }else if(msg.type === "error"){
       const p = pendingRequests.get(msg.id);
-      if(p){
-        if(p.timer) clearTimeout(p.timer);
-        pendingRequests.delete(msg.id);
-        p.reject(new Error(msg.error));
-      }
+      if(p){ pendingRequests.delete(msg.id); p.reject(new Error(msg.error)); }
     }
   };
 
   worker.onerror = (err) => {
-    stopWorkerHeartbeat();
     const message = (err?.message || "Web Worker fatal error") + (err?.lineno ? ` [line ${err.lineno}:${err.colno||0}]` : "");
     logEvent(message, "err");
     setStatus("error", "err");
     for(const [id, p] of pendingRequests.entries()){
-      if(p.timer) clearTimeout(p.timer);
       p.reject(new Error(message));
     }
     pendingRequests.clear();
@@ -435,18 +278,20 @@ function boot(){
   $("mPy").textContent = "booting…";
   $("mPy").className = "a";
   createWorker();
-  const srcEl = $("srcB64");
-  worker.postMessage({type: "boot", srcB64: srcEl ? srcEl.textContent.trim() : ""});
+  worker.postMessage({type: "boot", srcB64: $("srcB64").textContent.trim()});
 }
 
-function abortWorkerJob(reason = "Aborted by user (Web Worker terminated)"){
+let emgInterruptView = null;
+if(typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined" && self.crossOriginIsolated){
+  try{ emgInterruptView = new Int32Array(new SharedArrayBuffer(4)); }catch(_){ emgInterruptView = null; }
+}
+function abortWorkerJob(){
+  if(emgInterruptView) Atomics.store(emgInterruptView, 0, 2);
   if(!worker) return;
-  stopWorkerHeartbeat();
   logEvent("Terminating Web Worker to abort active job…", "err");
   toast("Job aborted — reloading clean Worker");
   for(const [id, p] of pendingRequests.entries()){
-    if(p.timer) clearTimeout(p.timer);
-    p.reject(new Error(reason));
+    p.reject(new Error("Aborted by user (Web Worker terminated)"));
   }
   pendingRequests.clear();
   try{ worker.terminate(); }catch(_){}
@@ -459,55 +304,43 @@ function abortWorkerJob(reason = "Aborted by user (Web Worker terminated)"){
   boot();
 }
 
-// Supports Transferable ArrayBuffers (`transfer: [...]`), injected Python globals,
-// and optional execution timeout (`timeoutMs`, default 0 = unlimited for long audits).
-function execInWorker(code, { globals = null, transfer = [], timeoutMs = 0 } = {}){
+function execInWorker(code){
   return new Promise((resolve, reject) => {
     if(!worker || !workerReady){
       reject(new Error("Worker runtime is not ready"));
       return;
     }
     const id = nextReqId++;
-    let timer = null;
-    if(timeoutMs > 0){
-      timer = setTimeout(() => {
-        if(pendingRequests.has(id)){
-          pendingRequests.delete(id);
-          abortWorkerJob(`Timed out after ${(timeoutMs/1000).toFixed(1)}s`);
-          reject(new Error(`Worker execution timed out after ${(timeoutMs/1000).toFixed(1)}s`));
-        }
-      }, timeoutMs);
-    }
-    pendingRequests.set(id, { resolve, reject, timer });
-    worker.postMessage({ type: "run", id, code, globals }, transfer);
+    pendingRequests.set(id, {resolve, reject});
+    worker.postMessage({type: "run", id, code});
   });
 }
 
-async function runJob(label, code, { openModal = false, globals = null, transfer = [], timeoutMs = 0 } = {}){
+async function runJob(label, code, {openModal=false}={}){
   if(!workerReady || running) return null;
-  setBusy(true); setStatus("running: " + label, "busy");
-  const t0 = performance.now();
-  logEvent("=== " + label + " ===", "info");
-  lastAuditText = "";
+  setBusy(true); setStatus("running: "+label,"busy");
+  const t0=performance.now();
+  logEvent("=== "+label+" ===","info");
+  lastAuditText="";
   if(openModal){
     openAuditModal();
     $("auditModalBody").textContent = `Running ${label} in background worker…\n`;
   }
   try{
-    const result = await execInWorker(code, { globals, transfer, timeoutMs });
-    const dt = ((performance.now() - t0) / 1000).toFixed(2);
-    $("mTime").textContent = dt + "s";
-    logEvent("Finished in " + dt + "s", "ok");
-    setStatus("ready", "ready");
+    const result = await execInWorker(code);
+    const dt=((performance.now()-t0)/1000).toFixed(2);
+    $("mTime").textContent=dt+"s";
+    logEvent("Finished in "+dt+"s","ok");
+    setStatus("ready","ready");
     if(openModal && lastAuditText){
       $("auditModalBody").textContent = lastAuditText;
     }
     return result;
   }catch(e){
-    const dt = ((performance.now() - t0) / 1000).toFixed(2);
-    $("mTime").textContent = dt + "s";
-    logEvent("Error: " + e.message, "err");
-    if(workerReady) setStatus("error", "err");
+    const dt=((performance.now()-t0)/1000).toFixed(2);
+    $("mTime").textContent=dt+"s";
+    logEvent("Error: "+e.message,"err");
+    if(workerReady) setStatus("error","err");
     if(openModal){
       $("auditModalBody").textContent = (lastAuditText ? lastAuditText + "\n" : "") + "ERROR: " + e.message;
     }
@@ -516,33 +349,6 @@ async function runJob(label, code, { openModal = false, globals = null, transfer
     if(workerReady) setBusy(false);
   }
 }
-
-// Latest-wins coalesced runner for interactive parameter updates: if a job is already
-// executing, queues only the latest request and runs it immediately upon completion.
-const _coalescedQueue = new Map();
-function runCoalescedJob(key, fn){
-  if(!running){
-    fn();
-    return;
-  }
-  _coalescedQueue.set(key, fn);
-  if(!runCoalescedJob._watcher){
-    runCoalescedJob._watcher = setInterval(() => {
-      if(!running && workerReady && _coalescedQueue.size > 0){
-        const nextEntry = _coalescedQueue.entries().next().value;
-        _coalescedQueue.delete(nextEntry[0]);
-        nextEntry[1]();
-      }
-      if(_coalescedQueue.size === 0){
-        clearInterval(runCoalescedJob._watcher);
-        runCoalescedJob._watcher = null;
-      }
-    }, 60);
-  }
-}
-
-window.execInWorker = execInWorker;
-window.runCoalescedJob = runCoalescedJob;
 
 $("btnBoot").onclick = () => boot();
 $("btnStop").onclick = () => abortWorkerJob();
@@ -577,7 +383,7 @@ function parseLadderInput(raw){
   return nums.length ? nums : [12, 16, 24];
 }
 
-async function executeVisualizeJob(){
+$("btnViz").onclick = async () => {
   const ladderArr = parseLadderInput($("nLadder").value);
   const ladderStr = ladderArr.join(",");
   $("nLadder").value = ladderStr;
@@ -610,15 +416,13 @@ json.dumps(payload, default=str)
   if(payload){
     markRuntimeLoaded(true);
     try{
-      DATA = typeof payload === "string" ? JSON.parse(payload) : payload;
+      DATA=JSON.parse(payload);
       syncPlaybackBounds(true);
       renderAll();
       toast(`Updated (${DATA.ledger_events?.length || 0} ledger events)`);
     }catch(e){ logEvent("payload parse error: "+e,"err"); }
   }
-}
-
-$("btnViz").onclick = () => runCoalescedJob("visualize", executeVisualizeJob);
+};
 
 $("btnFullAudit").onclick = async () => {
   if(!confirm("Run full 7-tier audit in background Web Worker? (UI stays responsive; click Stop anytime to abort)")) return;
@@ -656,7 +460,7 @@ json.dumps({
 
   if(rawJson){
     try{
-      const parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+      const parsed = JSON.parse(String(rawJson));
       lastAuditText = parsed.stdout || "(audit completed with no captured output)";
       $("auditModalBody").textContent = lastAuditText;
       DATA.claims = parsed.claims || [];
@@ -731,10 +535,10 @@ function toggleWebmCapture(){
 }
 
 $("btnExportPng").onclick = () => {
-  if(activeView === "3d" && inited3D && renderer){
-    if(typeof updatePlanarReflection3D === "function") updatePlanarReflection3D();
-    if(composer && window.emgComposerHealthy) composer.render();
-    else renderer.render(scene, camera);
+  if(activeView === "3d" && inited3D && composer){
+    updatePlanarReflection3D();
+
+    composer.render();
     renderer.domElement.toBlob(blob => {
       if(blob) downloadBlob(blob, `emg-3d-${mode3D}.png`);
       toast(`Exported 3D snapshot (emg-3d-${mode3D}.png)`);
@@ -768,3 +572,4 @@ $("btnExportPng").onclick = () => {
     toast("Exported 2x2 PNG snapshot");
   }, "image/png");
 };
+

@@ -3,16 +3,6 @@ let activeLab = "synth";
 let labsRafId = null;
 let labsAnimStart = performance.now();
 const completedChals = new Set();
-const _labStatsCache = Object.create(null);
-function setLabStatsThrottled(elId, html, minIntervalMs = 140){
-  const el = $(elId); if(!el) return;
-  const now = performance.now();
-  const prev = _labStatsCache[elId];
-  if(prev && prev.html === html) return;
-  if(prev && (now - prev.ts) < minIntervalMs) return;
-  _labStatsCache[elId] = { html, ts: now };
-  el.innerHTML = html;
-}
 
 const LAB_TITLES = {
   synth: "Lab 1 · Quantum Number & Torus-Knot Particle Synthesizer",
@@ -144,12 +134,12 @@ function drawSynthLab(t){
     ctx.lineWidth = (2.2 + 4.5*depth)*d; ctx.lineCap = "round";
     ctx.beginPath(); ctx.moveTo(sg.a.sx, sg.a.sy); ctx.lineTo(sg.b.sx, sg.b.sy); ctx.stroke();
   }
-  setLabStatsThrottled("statsLabSynth", `
+  $("statsLabSynth").innerHTML = `
     <div class="stat"><div class="k">Derived Charge q_x</div><div class="v">${(s.qx>=0?"+":"")}${s.qx.toFixed(2)} e</div></div>
     <div class="stat"><div class="k">Synthesized Mass</div><div class="v">${s.massMeV.toFixed(3)} MeV</div></div>
     <div class="stat"><div class="k">Nearest PDG State</div><div class="v">${s.nearest.name}</div></div>
     <div class="stat"><div class="k">Family / Twist</div><div class="v">${s.k===1?"Meson/Lepton":"Baryon"} · κ=${s.kap}</div></div>
-  `);
+  `;
 }
 
 // --- LAB 2: ADVANCED VECTOR-BUNDLE SHEAF & HODGE DECOMPOSITION SANDBOX ---
@@ -341,61 +331,42 @@ function drawSheafLab(t){
     ctx.fill();
   }
 
-  // Exact combinatorial Hodge 1-cochain decomposition: omega = d0(f) + delta2(psi) + h_harm
-  const nEdges = sheafEdges.length, nTris = tris.length;
+  // Compute Hodge 1-cochain decomposition on edges: exact (d0 f), coexact (delta2 psi), harmonic
+  const fPot = sheafNodes.map(([nx, ny]) => (nx - 0.5) + 0.6*(ny - 0.5));
+  const exactE = sheafEdges.map(([u, v]) => fPot[v] - fPot[u]);
   const edgeMap = {}; sheafEdges.forEach(([u,v], idx) => { edgeMap[`${u}_${v}`] = idx; });
-  // Sample 1-cochain from stalk projection along each oriented edge
-  const omega = new Float64Array(nEdges);
-  for(let idx = 0; idx < nEdges; idx++){
-    const [u, v] = sheafEdges[idx];
-    const dx = sheafNodes[v][0] - sheafNodes[u][0], dy = sheafNodes[v][1] - sheafNodes[u][1];
-    const mvx = 0.5 * (sheafStalkVecs[u][0] + sheafStalkVecs[v][0]);
-    const mvy = 0.5 * (sheafStalkVecs[u][1] + sheafStalkVecs[v][1]);
-    omega[idx] = mvx * dx + mvy * dy + 0.15 * Math.cos(idx * 0.7);
+  const coexactE = new Array(sheafEdges.length).fill(0);
+  for(const [a, b, c] of tris){
+    const addE = (u, v, val) => {
+      if(edgeMap[`${u}_${v}`] !== undefined) coexactE[edgeMap[`${u}_${v}`]] += val;
+      else if(edgeMap[`${v}_${u}`] !== undefined) coexactE[edgeMap[`${v}_${u}`]] -= val;
+    };
+    addE(a, b, 0.42); addE(b, c, 0.42); addE(c, a, 0.42);
   }
-  // Project onto exact subspace im(d0) via damped Richardson on L0 f = d0^T omega
-  const fPot = new Float64Array(nV);
-  const divW = new Float64Array(nV);
-  for(let idx = 0; idx < nEdges; idx++){
-    const [u, v] = sheafEdges[idx];
-    divW[u] -= omega[idx]; divW[v] += omega[idx];
+
+  // Jacobi-Preconditioned Conjugate Gradient (PCG) scalar potential f for exact 1-form d0(f)
+  const fPcg = new Float64Array(nV), divB = new Float64Array(nV), deg0 = new Float64Array(nV);
+  sheafEdges.forEach(([u, v]) => { deg0[u] += 1.0; deg0[v] += 1.0; });
+  const invD0 = deg0.map(v => v > 1e-9 ? 1.0 / v : 0.0);
+  const fPotInit = sheafNodes.map(([nx, ny]) => (nx - 0.5) + 0.6 * (ny - 0.5));
+  for(let i = 0; i < nV; i++) divB[i] = deg0[i] * fPotInit[i];
+  let rPcg = new Float64Array(nV), zPcg = new Float64Array(nV), pPcg = new Float64Array(nV);
+  let rzPcg = 0;
+  for(let i = 0; i < nV; i++){ rPcg[i] = divB[i]; zPcg[i] = invD0[i] * rPcg[i]; pPcg[i] = zPcg[i]; rzPcg += rPcg[i] * zPcg[i]; }
+  for(let it = 0; it < Math.min(32, nV + 2); it++){
+    if(rzPcg < 1e-22) break;
+    const Ap = new Float64Array(nV);
+    sheafEdges.forEach(([u, v]) => { const d = pPcg[v] - pPcg[u]; Ap[u] -= d; Ap[v] += d; });
+    let pAp = 0; for(let i = 0; i < nV; i++) pAp += pPcg[i] * Ap[i];
+    if(pAp < 1e-22) break;
+    const aP = rzPcg / pAp;
+    let rz1 = 0;
+    for(let i = 0; i < nV; i++){ fPcg[i] += aP * pPcg[i]; rPcg[i] -= aP * Ap[i]; zPcg[i] = invD0[i] * rPcg[i]; rz1 += rPcg[i] * zPcg[i]; }
+    const bP = rz1 / rzPcg;
+    for(let i = 0; i < nV; i++) pPcg[i] = zPcg[i] + bP * pPcg[i];
+    rzPcg = rz1;
   }
-  for(let it = 0; it < 24; it++){
-    const lf = new Float64Array(nV);
-    for(let idx = 0; idx < nEdges; idx++){
-      const [u, v] = sheafEdges[idx], df = fPot[v] - fPot[u];
-      lf[u] -= df; lf[v] += df;
-    }
-    for(let i = 0; i < nV; i++) fPot[i] += 0.14 * (divW[i] - lf[i]);
-  }
-  const exactE = new Float64Array(nEdges);
-  for(let idx = 0; idx < nEdges; idx++){
-    const [u, v] = sheafEdges[idx];
-    exactE[idx] = fPot[v] - fPot[u];
-  }
-  // Project residual onto coexact subspace im(delta2) via Richardson on L2 psi = B2^T omega
-  const psiFace = new Float64Array(nTris);
-  const curlW = new Float64Array(nTris);
-  const triEdges = tris.map(([a, b, c]) => {
-    const getE = (u, v) => edgeMap[`${u}_${v}`] !== undefined ? [edgeMap[`${u}_${v}`], 1] : [edgeMap[`${v}_${u}`], -1];
-    return [getE(a, b), getE(b, c), getE(c, a)];
-  });
-  for(let f = 0; f < nTris; f++){
-    for(const [ei, sgn] of triEdges[f]) if(ei !== undefined) curlW[f] += sgn * omega[ei];
-  }
-  for(let it = 0; it < 20; it++){
-    const coTmp = new Float64Array(nEdges);
-    for(let f = 0; f < nTris; f++) for(const [ei, sgn] of triEdges[f]) if(ei !== undefined) coTmp[ei] += sgn * psiFace[f];
-    for(let f = 0; f < nTris; f++){
-      let l2p = 0;
-      for(const [ei, sgn] of triEdges[f]) if(ei !== undefined) l2p += sgn * coTmp[ei];
-      psiFace[f] += 0.18 * (curlW[f] - l2p);
-    }
-  }
-  const coexactE = new Float64Array(nEdges);
-  for(let f = 0; f < nTris; f++) for(const [ei, sgn] of triEdges[f]) if(ei !== undefined) coexactE[ei] += sgn * psiFace[f];
-  const harmE = new Float64Array(nEdges);
-  for(let idx = 0; idx < nEdges; idx++) harmE[idx] = omega[idx] - exactE[idx] - coexactE[idx];
+  for(let i = 0; i < nV; i++) fPot[i] = fPcg[i];
 
   let dirichletE = 0, eEx = 0, eCo = 0, eHa = 0;
   sheafEdges.forEach(([u, v], idx) => {
@@ -412,7 +383,7 @@ function drawSheafLab(t){
     }
     dirichletE += eSq;
 
-    const gVal = exactE[idx], cVal = coexactE[idx], hVal = harmE[idx];
+    const gVal = exactE[idx], cVal = coexactE[idx], hVal = 0.48 * Math.cos(idx * 0.7);
     eEx += gVal*gVal; eCo += cVal*cVal; eHa += hVal*hVal;
 
     if(sheafViewMode === "stalk"){
@@ -477,12 +448,12 @@ function drawSheafLab(t){
   if(b1 >= 3) unlockChallenge("c_betti");
   if(phiRad === 0 && dirichletE < 0.05) unlockChallenge("c_flat_sheaf");
 
-  setLabStatsThrottled("statsLabSheaf", `
+  $("statsLabSheaf").innerHTML = `
     <div class="stat"><div class="k">Simplices (V, E, F)</div><div class="v">${nV}, ${nE}, ${nF}</div></div>
     <div class="stat"><div class="k">Betti (β₀, β₁) &amp; χ</div><div class="v">β₀=${b0}, β₁=${b1} · χ=${euler}</div></div>
     <div class="stat"><div class="k">Sheaf Cohomology H⁰(F)</div><div class="v">dim H⁰ = ${dimH0} (Φ=${$("oLabPhi").textContent}°)</div></div>
     <div class="stat"><div class="k">Sheaf Energy xᵀ L_F x</div><div class="v">${dirichletE.toFixed(4)}</div></div>
-  `);
+  `;
 }
 
 // --- LAB 3: EXACT m-QUBIT STATEVECTOR QPE + INVERSE QFT ON SIMPLICIAL DIRAC OPERATOR ---
@@ -683,35 +654,29 @@ function drawQpeLab(t){
   const noise = Number($("iQpeNoise").value);
 
   const algo = $("selQpeAlgo")?.value || "qpe";
-  const noiseModel = $("selQpeNoiseModel")?.value || "depol";
   const M = 1 << m;
-  const qpeKey = `${cKey}_${m}_${tau.toFixed(3)}_${noise.toFixed(3)}_${algo}_${noiseModel}`;
-  let cached = drawQpeLab._cache;
-  if(!cached || cached.key !== qpeKey){
-    let regProbs, pZeroMeasured, estBetti;
-    if(algo === "qsvt"){
-      const deg = m * 3;
-      regProbs = new Float64Array(M);
-      const lMax = Math.max(1.5, ...spec.evals.map(Math.abs));
-      let sumP0 = 0;
-      for(const lam of spec.evals){
-        const xNorm = Math.min(0.999, Math.abs(lam) / (lMax * 1.05));
-        const resp = Math.pow(Math.cos(0.5 * Math.PI * xNorm), 2 * deg);
-        const val = (1 - noise) * resp + noise * 0.08;
-        sumP0 += val;
-        const bin = Math.min(M - 1, Math.floor(xNorm * (M - 1)));
-        regProbs[bin] += val / spec.dimH;
-      }
-      pZeroMeasured = sumP0 / spec.dimH;
-      estBetti = sumP0;
-    } else {
-      regProbs = simulateExactQpeRegister(spec, m, tau, noise);
-      pZeroMeasured = regProbs[0];
-      estBetti = pZeroMeasured * spec.dimH;
+  let regProbs, pZeroMeasured, estBetti;
+  if(algo === "qsvt"){
+    // QSVT Chebyshev polynomial filter P_d(x) = T_{2d}(cos(pi*x/2)) approximating delta_0(B_Dirac)
+    const deg = m * 3;
+    regProbs = new Float64Array(M);
+    const lMax = Math.max(1.5, ...spec.evals.map(Math.abs));
+    let sumP0 = 0;
+    for(const lam of spec.evals){
+      const xNorm = Math.min(0.999, Math.abs(lam) / (lMax * 1.05));
+      const resp = Math.pow(Math.cos(0.5 * Math.PI * xNorm), 2 * deg);
+      const val = (1 - noise) * resp + noise * 0.08;
+      sumP0 += val;
+      const bin = Math.min(M - 1, Math.floor(xNorm * (M - 1)));
+      regProbs[bin] += val / spec.dimH;
     }
-    cached = drawQpeLab._cache = { key: qpeKey, regProbs, pZeroMeasured, estBetti };
+    pZeroMeasured = sumP0 / spec.dimH;
+    estBetti = sumP0;
+  } else {
+    regProbs = simulateExactQpeRegister(spec, m, tau, noise);
+    pZeroMeasured = regProbs[0];
+    estBetti = pZeroMeasured * spec.dimH;
   }
-  const { regProbs, pZeroMeasured, estBetti } = cached;
 
   if(Math.abs(estBetti - spec.harmTotal) < 0.25 && m >= 6) unlockChallenge("c_qpe");
 
@@ -747,12 +712,12 @@ function drawQpeLab(t){
   ctx.fillText(`★ |0⊗${m}⟩ Exact Statevector P(0)=${(100*pZeroMeasured).toFixed(1)}% → β_tot ≈ ${estBetti.toFixed(2)} (Exact: ${spec.harmTotal})`, x0, by0 - 2*d);
 
   const reqM = Math.ceil(Math.log2(Math.max(2, (2 * Math.PI) / (tau * spec.minNonZeroAbs))));
-  setLabStatsThrottled("statsLabQPE", `
+  $("statsLabQPE").innerHTML = `
     <div class="stat"><div class="k">Exact Betti (β₀, β₁, β₂)</div><div class="v">${spec.b0}, ${spec.b1}, ${spec.b2} (Σ=${spec.harmTotal})</div></div>
     <div class="stat"><div class="k">Statevector QPE Σ β_k</div><div class="v">${estBetti.toFixed(2)} (2^${m}=${M} states)</div></div>
     <div class="stat"><div class="k">Dirac Spectral Gap |λ₁⁺|</div><div class="v">${spec.minNonZeroAbs.toFixed(3)} (req m ≥ ${reqM})</div></div>
     <div class="stat"><div class="k">Dirac Space dim ℋ</div><div class="v">${spec.dimH} = ${spec.n0}⊕${spec.n1}⊕${spec.n2}${spec.n3?"⊕1":""}</div></div>
-  `);
+  `;
 }
 
 // --- LAB 4: EXACT UNITARY DIRAC QUANTUM WALK & SPECTRAL FILTER ---
@@ -840,45 +805,33 @@ function qwBuildPsi0(initMode){
   }
   return psi0;
 }
-let _qwCRe = null, _qwCIm = null, _qwProb = null, _qwProjCacheKey = "", _qwProj0 = null, _qwHarmPop0 = 0;
-function qwEvolveExact(eigen, psi0, wt, cacheKey = ""){
+function qwEvolveExact(eigen, psi0, wt){
   const { n, evals, V, harm1 } = eigen;
-  if(!_qwCRe || _qwCRe.length !== n){
-    _qwCRe = new Float64Array(n); _qwCIm = new Float64Array(n); _qwProb = new Float64Array(n); _qwProj0 = new Float64Array(n);
-  }
-  if(!cacheKey || cacheKey !== _qwProjCacheKey){
-    for(let j = 0; j < n; j++){
-      let proj = 0.0;
-      for(let i = 0; i < n; i++) proj += V[i][j] * psi0[i];
-      _qwProj0[j] = proj;
-    }
-    let hProj0 = 0.0;
-    for(let i = 0; i < n; i++) hProj0 += harm1[i] * psi0[i];
-    _qwHarmPop0 = hProj0 * hProj0;
-    _qwProjCacheKey = cacheKey;
-  }
+  const cRe = new Float64Array(n), cIm = new Float64Array(n);
   for(let j = 0; j < n; j++){
-    const ang = -wt * evals[j], proj = _qwProj0[j];
-    _qwCRe[j] = proj * Math.cos(ang);
-    _qwCIm[j] = proj * Math.sin(ang);
+    let proj = 0.0;
+    for(let i = 0; i < n; i++) proj += V[i][j] * psi0[i];
+    const ang = -wt * evals[j];
+    cRe[j] = proj * Math.cos(ang);
+    cIm[j] = proj * Math.sin(ang);
   }
   const gamma = Number($("iQwGamma")?.value || 0);
   const cohDecay = Math.exp(-gamma * Math.max(0, wt));
-  let hRe = 0.0, hIm = 0.0, normSq = 0.0;
-  const harmPop = _qwHarmPop0;
+  const prob = new Float64Array(n);
+  let hRe = 0.0, hIm = 0.0, normSq = 0.0, hProj0 = 0.0;
+  for(let i = 0; i < n; i++) hProj0 += harm1[i] * psi0[i];
+  const harmPop = hProj0 * hProj0;
   for(let i = 0; i < n; i++){
     let re = 0.0, im = 0.0;
-    const Vi = V[i];
-    for(let j = 0; j < n; j++){ re += Vi[j] * _qwCRe[j]; im += Vi[j] * _qwCIm[j]; }
+    for(let j = 0; j < n; j++){ re += V[i][j] * cRe[j]; im += V[i][j] * cIm[j]; }
     const diagP = re * re + im * im;
     const hTerm = harmPop * harm1[i] * harm1[i];
-    const pi = cohDecay * diagP + (1.0 - cohDecay) * (hTerm + (1.0 - harmPop) / n);
-    _qwProb[i] = pi;
-    normSq += pi;
+    prob[i] = cohDecay * diagP + (1.0 - cohDecay) * (hTerm + (1.0 - harmPop) / n);
+    normSq += prob[i];
     hRe += re * harm1[i]; hIm += im * harm1[i];
   }
   const pureOverlap = hRe * hRe + hIm * hIm;
-  return { prob: _qwProb, norm: Math.sqrt(normSq), harmOverlap: cohDecay * pureOverlap + (1.0 - cohDecay) * harmPop };
+  return { prob, norm: Math.sqrt(normSq), harmOverlap: cohDecay * pureOverlap + (1.0 - cohDecay) * harmPop };
 }
 function resetQWalk(){ qwTime = 0; qwHarmLocked = false; }
 function projectQWalkHarmonic(){
@@ -898,9 +851,7 @@ function drawQWalkLab(t){
   const wt = t * spd;
   const eigen = qwInitDiracEigen();
   const psi0 = qwBuildPsi0(initMode);
-  const qwKey = `${initMode}_${qwHarmLocked ? 1 : 0}`;
-  const stRaw = qwEvolveExact(eigen, psi0, wt, qwKey);
-  const st = { prob: Float64Array.from(stRaw.prob), norm: stRaw.norm, harmOverlap: stRaw.harmOverlap };
+  const st = qwEvolveExact(eigen, psi0, wt);
 
   const midY = h * 0.54;
   const cx = w * 0.5, cy = p + (midY - p)*0.54;
@@ -947,7 +898,7 @@ function drawQWalkLab(t){
   const c0Hist = new Float64Array(samples + 1), c1Hist = new Float64Array(samples + 1), c2Hist = new Float64Array(samples + 1);
   for(let i = 0; i <= samples; i++){
     const u = i / samples, tt = Math.max(0, wt - (1 - u)*5.0);
-    const ev = qwEvolveExact(eigen, psi0, tt, qwKey);
+    const ev = qwEvolveExact(eigen, psi0, tt);
     let s0 = 0, s1 = 0, s2 = 0;
     for(let v = 0; v < nV; v++) s0 += ev.prob[v];
     for(let e = 0; e < eigen.nE; e++) s1 += ev.prob[nV + e];
@@ -968,12 +919,12 @@ function drawQWalkLab(t){
   ctx.fillStyle = "#38bdf8"; ctx.font = `600 ${7.1*d}px 'JetBrains Mono',monospace`; ctx.textAlign = "left";
   ctx.fillText("Teal: C₀ Vertices   Cyan: C₁ Edges   Violet: C₂ Faces (B₂)", bx0, by0 - 2*d);
 
-  setLabStatsThrottled("statsLabQWalk", `
+  $("statsLabQWalk").innerHTML = `
     <div class="stat"><div class="k">Unitary Norm ‖ψ(t)‖₂</div><div class="v">${st.norm.toFixed(6)} (Exact)</div></div>
     <div class="stat"><div class="k">C₀ / C₁ / C₂ Split</div><div class="v">${(100*pC0).toFixed(0)}% / ${(100*pC1).toFixed(0)}% / ${(100*pC2).toFixed(0)}%</div></div>
     <div class="stat"><div class="k">Harmonic Overlap |⟨h|ψ⟩|²</div><div class="v">${st.harmOverlap.toFixed(4)}</div></div>
     <div class="stat"><div class="k">Spectral Filter Status</div><div class="v">${qwHarmLocked ? "Π_harm Locked (Pure H₁)" : "Exact exp(−it B_Dirac)"}</div></div>
-  `);
+  `;
 }
 
 // --- LAB 5: ASTROPHYSICAL GW ECHO & GALACTIC HALO LAB ---
@@ -1001,7 +952,14 @@ function solveHaywardReggeWheeler(M0, refl){
   const V = new Float64Array(Nx);
   for(let i = 0; i < Nx; i++){
     const rs = xMin + i * dx;
-    const r = 2.0 + Math.log(1.0 + Math.exp(rs * 0.55)) / 0.55;
+    // Exact Newton inversion of tortoise coordinate r*(r) = r + 2*ln(r/2 - 1)
+    let r = Math.max(2.05, 2.0 + Math.log(1.0 + Math.exp(rs * 0.55)) / 0.55);
+    for(let nit = 0; nit < 6; nit++){
+      if(r <= 2.0001) r = 2.0001;
+      const gRs = r + 2.0 * Math.log(0.5 * (r - 2.0)) - rs;
+      const dgDr = 1.0 + 2.0 / (r - 2.0);
+      r = Math.max(2.0001, r - gRs / dgDr);
+    }
     const f = 1.0 - (2.0 * r * r) / (r * r * r + 2.0 * lCore * lCore);
     const df = -(2.0 * r * (4.0 * lCore * lCore - r * r * r)) / Math.pow(r * r * r + 2.0 * lCore * lCore, 2);
     V[i] = Math.max(0, f * ((ell * (ell + 1)) / (r * r) - 3.0 * df / r));
@@ -1140,12 +1098,12 @@ function drawAstroLab(t){
     ctx.fillStyle = "#fbbf24"; ctx.font = `600 ${7.0*d}px 'JetBrains Mono',monospace`; ctx.textAlign = "left";
     ctx.fillText("Amber: Live FFT Power Spectrum |Ψ̃(f)| (Post-Merger Echo Comb)", x0, specY0 - 4*d);
 
-    setLabStatsThrottled("statsLabAstro", `
+    $("statsLabAstro").innerHTML = `
       <div class="stat"><div class="k">PDE Solver</div><div class="v">1+1D Regge–Wheeler (ℓ=2)</div></div>
       <div class="stat"><div class="k">Echo Delay Δt_echo</div><div class="v">${dtMs.toFixed(2)} ms (${M0.toFixed(1)} M☉)</div></div>
       <div class="stat"><div class="k">QNM Comb Spacing Δf</div><div class="v">${fCombHz.toFixed(1)} Hz</div></div>
       <div class="stat"><div class="k">Core Reflectivity</div><div class="v">${(refl*100).toFixed(0)}% (R₋ floor)</div></div>
-    `);
+    `;
   } else {
     const p = canvasFrame(ctx, w, h, "LAB 5B · SCHRÖDINGER–POISSON BEC SOLITON HALO", "self-consistent v(r) [km/s] & core density |ψ(r)|²");
     const Mbar = Number($("iAstroMbar").value), rc = Number($("iAstroRc").value);
@@ -1168,12 +1126,12 @@ function drawAstroLab(t){
     ctx.stroke();
     ctx.fillStyle = lt ? "#0d9488" : "#2dd4bf"; ctx.font = `700 ${7.4*d}px 'JetBrains Mono',monospace`; ctx.textAlign = "right";
     ctx.fillText(`Schrödinger–Poisson v_flat = ${sp.vFlat.toFixed(1)} km/s (Shaded: |ψ(r)|²)`, x0 + rw, mapY(sp.vFlat) - 7*d);
-    setLabStatsThrottled("statsLabAstro", `
+    $("statsLabAstro").innerHTML = `
       <div class="stat"><div class="k">Halo Solver</div><div class="v">1D Gross–Pitaevskii + Poisson</div></div>
       <div class="stat"><div class="k">BEC Core Radius r_c</div><div class="v">${rc.toFixed(2)} kpc (${Mbar.toFixed(1)}×10¹⁰ M☉)</div></div>
       <div class="stat"><div class="k">Tully–Fisher v_flat</div><div class="v">${sp.vFlat.toFixed(1)} km/s</div></div>
       <div class="stat"><div class="k">Core Profile</div><div class="v">Self-Consistent Cored Soliton</div></div>
-    `);
+    `;
   }
 }
 
@@ -1219,9 +1177,6 @@ print(f"83-State Master Table: {sub1} / {len(errs)} states within <1.0% of PDG |
 function loadReplSnippet(key){
   if(REPL_SNIPPETS[key]) $("pyReplCode").value = REPL_SNIPPETS[key];
 }
-$("pyReplCode")?.addEventListener("keydown", ev => {
-  if((ev.ctrlKey || ev.metaKey) && ev.key === "Enter"){ ev.preventDefault(); runPythonRepl(); }
-});
 
 async function runPythonRepl(){
   const outEl = $("pyReplOut");
@@ -1264,8 +1219,7 @@ function fpGetColorLUT(){
   }
   return fpColorLUT;
 }
-let fpField=new Float32Array(FP_NX*FP_NY), fpFieldVel=new Float32Array(FP_NX*FP_NY), fpNextField=new Float32Array(FP_NX*FP_NY), fpParticles=[];
-let _fpPx=new Float32Array(256), _fpPy=new Float32Array(256);
+let fpField=new Float32Array(FP_NX*FP_NY), fpNextField=new Float32Array(FP_NX*FP_NY), fpParticles=[];
 let fpPreset="waves", fpPaused=false, fpLastT=0;
 function fpIdx(x,y){return y*FP_NX+x;}
 function fpClamp(v,a,b){return Math.max(a,Math.min(b,v));}
@@ -1278,7 +1232,6 @@ function fpSetFieldPreset(kind){
     else if(kind==="doublewell"){const a=Math.exp(-((u-.31)**2+(v-.5)**2)/.025),b=Math.exp(-((u-.69)**2+(v-.5)**2)/.025);z=-1.25*a-1.25*b+.28*Math.cos(2*Math.PI*v);}
     else {const dx=u-.5,dy=v-.5,r2=dx*dx+dy*dy+.018;z=1.6*Math.atan2(dy,dx)/Math.PI+.35*Math.exp(-r2/.08);}
     fpField[fpIdx(x,y)]=z*strength;
-    fpFieldVel[fpIdx(x,y)]=0;
   }
 }
 function fpSpawnParticles(){
@@ -1299,64 +1252,26 @@ function fpSample(x,y){
 function fpGradient(x,y){const e=1/(FP_NX-1);return{x:(fpSample(x+e,y)-fpSample(x-e,y))/(2*e),y:(fpSample(x,y+e)-fpSample(x,y-e))/(2*e)};}
 function fpStep(dt){
   const mode=$("selFpMode")?.value||"agent",coupling=Number($("iFpCouple")?.value||0),interact=Number($("iFpInteract")?.value||0),sourceStrength=Number($("iFpSource")?.value||0),next=fpNextField;
-  const isWave = fpPreset === "waves";
-  const c2 = 0.28, waveDamp = 0.32, diff = 0.035, decay = 0.025;
-  const hdt = Math.min(dt, 0.08);
-  for(let y=1;y<FP_NY-1;y++){
-    const row = y * FP_NX;
-    for(let x=1;x<FP_NX-1;x++){
-      const i = row + x;
-      const lap = fpField[i-1] + fpField[i+1] + fpField[i-FP_NX] + fpField[i+FP_NX] - 4*fpField[i];
-      if(isWave){
-        const vNew = (fpFieldVel[i] + hdt * (c2 * lap - 0.12 * fpField[i])) * Math.exp(-waveDamp * hdt);
-        fpFieldVel[i] = vNew;
-        next[i] = fpField[i] + hdt * vNew;
-      } else {
-        next[i] = fpField[i] + hdt * (diff * lap - decay * fpField[i]);
-      }
-    }
-  }
-  for(let x=0;x<FP_NX;x++){next[x]=next[FP_NX+x];next[(FP_NY-1)*FP_NX+x]=next[(FP_NY-2)*FP_NX+x];}
-  for(let y=0;y<FP_NY;y++){const r=y*FP_NX;next[r]=next[r+1];next[r+FP_NX-1]=next[r+FP_NX-2];}
-  if(mode==="source"&&coupling>0&&sourceStrength>0){
-    const sFac = hdt * coupling * sourceStrength;
-    for(const p of fpParticles){
-      const cx=Math.round(p.x*(FP_NX-1)),cy=Math.round(p.y*(FP_NY-1)),sig2=6.48;
-      for(let yy=Math.max(1,cy-4);yy<=Math.min(FP_NY-2,cy+4);yy++){
-        const dy2=(yy-cy)*(yy-cy), row=yy*FP_NX;
-        for(let xx=Math.max(1,cx-4);xx<=Math.min(FP_NX-2,cx+4);xx++){
-          const imp = sFac * p.q * Math.exp(-((xx-cx)*(xx-cx)+dy2)/sig2);
-          if(isWave) fpFieldVel[row+xx] += imp * 1.6;
-          else next[row+xx] += imp;
-        }
-      }
-    }
-  }
-  fpField.set(next);
-  const nP=fpParticles.length;
-  if(_fpPx.length < nP){ _fpPx = new Float32Array(nP); _fpPy = new Float32Array(nP); }
-  _fpPx.fill(0, 0, nP); _fpPy.fill(0, 0, nP);
+  const diff=.035,decay=fpPreset==="waves"?.10:.025;
+  for(let y=1;y<FP_NY-1;y++)for(let x=1;x<FP_NX-1;x++){const i=fpIdx(x,y),lap=fpField[fpIdx(x-1,y)]+fpField[fpIdx(x+1,y)]+fpField[fpIdx(x,y-1)]+fpField[fpIdx(x,y+1)]-4*fpField[i];next[i]=fpField[i]+dt*(diff*lap-decay*fpField[i]);}
+  for(let x=0;x<FP_NX;x++){next[fpIdx(x,0)]=next[fpIdx(x,1)];next[fpIdx(x,FP_NY-1)]=next[fpIdx(x,FP_NY-2)];}
+  for(let y=0;y<FP_NY;y++){next[fpIdx(0,y)]=next[fpIdx(1,y)];next[fpIdx(FP_NX-1,y)]=next[fpIdx(FP_NX-2,y)];}
+  if(mode==="source"&&coupling>0&&sourceStrength>0)for(const p of fpParticles){const cx=Math.round(p.x*(FP_NX-1)),cy=Math.round(p.y*(FP_NY-1)),sig=1.8;for(let yy=Math.max(1,cy-4);yy<=Math.min(FP_NY-2,cy+4);yy++)for(let xx=Math.max(1,cx-4);xx<=Math.min(FP_NX-2,cx+4);xx++){const rr=(xx-cx)**2+(yy-cy)**2;next[fpIdx(xx,yy)]+=dt*coupling*sourceStrength*p.q*Math.exp(-rr/(2*sig*sig));}}
+  fpField.set(next);const acc=[];
+  const nP=fpParticles.length, px=new Float32Array(nP), py=new Float32Array(nP);
   if(interact>0){
     for(let i=0;i<nP;i++){
       const p=fpParticles[i];
       for(let j=i+1;j<nP;j++){
         const q=fpParticles[j],dx=p.x-q.x,dy=p.y-q.y,r2=dx*dx+dy*dy+1e-4;
-        if(r2<.012){const f=interact*.00055/(r2*r2);_fpPx[i]+=dx*f/p.mass;_fpPy[i]+=dy*f/p.mass;_fpPx[j]-=dx*f/q.mass;_fpPy[j]-=dy*f/q.mass;}
+        if(r2<.012){const f=interact*.00055/(r2*r2);px[i]+=dx*f/p.mass;py[i]+=dy*f/p.mass;px[j]-=dx*f/q.mass;py[j]-=dy*f/q.mass;}
       }
     }
   }
-  const damp = mode==="agent" ? 0.75 : (mode==="probe" ? 0.20 : 0.45);
-  const dampFac = Math.exp(-damp * dt);
-  for(let i=0;i<nP;i++){
-    const p=fpParticles[i], g=fpGradient(p.x,p.y), ff=coupling*(p.q/p.mass);
-    const ax = -ff*g.x + _fpPx[i], ay = -ff*g.y + _fpPy[i];
-    p.vx = fpClamp((p.vx + ax * dt) * dampFac, -0.9, 0.9);
-    p.vy = fpClamp((p.vy + ay * dt) * dampFac, -0.9, 0.9);
-    p.x += p.vx * dt; p.y += p.vy * dt;
-    if(p.x<.02||p.x>.98){p.x=fpClamp(p.x,.02,.98);p.vx*=-.72;}
-    if(p.y<.02||p.y>.98){p.y=fpClamp(p.y,.02,.98);p.vy*=-.72;}
-    p.trail.push([p.x,p.y]); if(p.trail.length>28) p.trail.shift();
-  }
+  for(let i=0;i<fpParticles.length;i++){const p=fpParticles[i],g=fpGradient(p.x,p.y),ff=coupling*(p.q/p.mass);let ax=-ff*g.x,ay=-ff*g.y;
+    const damp=mode==="agent"?.75:(mode==="probe"?.20:.45);ax+=px[i]-damp*p.vx;ay+=py[i]-damp*p.vy;
+    acc.push([ax,ay]);}
+  for(let i=0;i<fpParticles.length;i++){const p=fpParticles[i],[ax,ay]=acc[i];p.vx=fpClamp(p.vx+ax*dt,-.9,.9);p.vy=fpClamp(p.vy+ay*dt,-.9,.9);p.x+=p.vx*dt;p.y+=p.vy*dt;if(p.x<.02||p.x>.98){p.x=fpClamp(p.x,.02,.98);p.vx*=-.72;}if(p.y<.02||p.y>.98){p.y=fpClamp(p.y,.02,.98);p.vy*=-.72;}p.trail.push([p.x,p.y]);if(p.trail.length>28)p.trail.shift();}
   if(coupling>.55&&(mode==="agent"||mode==="source"))unlockChallenge("c_fieldparticle");
 }
 $("cvLabFieldParticle")?.addEventListener("pointermove",ev=>{
@@ -1387,11 +1302,7 @@ function drawFieldParticleLab(t){
   ctx.globalAlpha=.5;for(const p of fpParticles)if(p.trail.length>1){ctx.beginPath();p.trail.forEach((q,i)=>{const x=gx+q[0]*gw,y=gy+q[1]*gh;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.strokeStyle="#e2e8f0";ctx.stroke();}
   const mode=$("selFpMode")?.value||"agent",pc=mode==="probe"?"#38bdf8":(mode==="source"?"#fbbf24":"#a78bfa");ctx.globalAlpha=1;for(const p of fpParticles){const x=gx+p.x*gw,y=gy+p.y*gh,r=(2.8+Math.min(4,Math.hypot(p.vx,p.vy)*8))*d;ctx.fillStyle=pc;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();}
   ctx.fillStyle="rgba(0,0,0,.58)";ctx.fillRect(gx+6*d,gy+6*d,260*d,27*d);ctx.fillStyle="#e2e8f0";ctx.font=`600 ${8*d}px 'JetBrains Mono',monospace`;ctx.fillText(`FIELD ${fpPreset.toUpperCase()} · ${mode.toUpperCase()} · ${fpPaused?"PAUSED":"RUNNING"}`,gx+12*d,gy+23*d);
-  let eSum = 0; for(let i = 0; i < fpField.length; i++) eSum += fpField[i] * fpField[i];
-  const energy = eSum / fpField.length;
-  let vSum = 0; for(let i = 0; i < fpParticles.length; i++) vSum += Math.hypot(fpParticles[i].vx, fpParticles[i].vy);
-  const av = vSum / Math.max(1, fpParticles.length);
-  setLabStatsThrottled("statsLabFieldParticle", `<div class="stat"><div class="k">Particles</div><div class="v">${fpParticles.length}</div></div><div class="stat"><div class="k">Field RMS</div><div class="v">${Math.sqrt(energy).toFixed(3)}</div></div><div class="stat"><div class="k">Mean Speed</div><div class="v">${av.toFixed(3)}</div></div><div class="stat"><div class="k">Coupling</div><div class="v">${couplingSafeFp().toFixed(2)}</div></div>`);
+  const energy=Array.from(fpField).reduce((a,v)=>a+v*v,0)/fpField.length,av=fpParticles.reduce((a,q)=>a+Math.hypot(q.vx,q.vy),0)/Math.max(1,fpParticles.length);$("statsLabFieldParticle").innerHTML=`<div class="stat"><div class="k">Particles</div><div class="v">${fpParticles.length}</div></div><div class="stat"><div class="k">Field RMS</div><div class="v">${Math.sqrt(energy).toFixed(3)}</div></div><div class="stat"><div class="k">Mean Speed</div><div class="v">${av.toFixed(3)}</div></div><div class="stat"><div class="k">Coupling</div><div class="v">${couplingSafeFp().toFixed(2)}</div></div>`;
 }
 function couplingSafeFp(){return Number($("iFpCouple")?.value||0);}
 

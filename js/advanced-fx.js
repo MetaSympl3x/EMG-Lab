@@ -780,6 +780,9 @@ window.emgAdvancedTick = function(dt, elapsed, boost){
   updatePasses(elapsed);
   if(mode3D === "b") tickPhoton(boost || 1);
   else if(mode3D === "a") tickGeodesics(dt || 0.016, boost || 1);
+  else if(mode3D === "z" || mode3D === "q" || mode3D === "r"){
+    window.tickRegimes15_17?.(dt || 0.016, elapsed || 0);
+  }
 };
 window.emgAdvancedFxStatus = function(){
   return {

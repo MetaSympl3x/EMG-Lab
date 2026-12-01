@@ -2528,21 +2528,31 @@ window.resetRegimes15_17 = function(){
   window.updateRegimes15_17();
 };
 
+window._reg15_17LastTickMs = 0;
+window._reg15_17ClockSec = 0;
 window.tickRegimes15_17 = function(dt, elapsed){
   if(!gAnyonBraid) initRegimes15_17();
   if(typeof mode3D === "undefined") return;
+  const safeDt = (typeof dt === "number" && Number.isFinite(dt) && dt > 0) ? Math.min(dt, 0.1) : 0.016;
+  window._reg15_17ClockSec += safeDt;
+  const tSec = (typeof elapsed === "number" && Number.isFinite(elapsed) && elapsed > 0) ? elapsed : window._reg15_17ClockSec;
+  window._reg15_17LastTickMs = performance.now();
+
   const spin = parseFloat(document.getElementById("sReg15B")?.value || "1.15") || 1.15;
   if(mode3D === "z" && gAnyonBraid && gAnyonBraid.visible){
-    gAnyonBraid.rotation.y = elapsed * 0.35 * spin;
+    gAnyonBraid.rotation.y = tSec * 0.35 * spin;
+    anyonBraidState.nodes.forEach((node, idx) => {
+      node.position.y = Math.sin(tSec * 2.2 * spin + idx * 1.4) * 0.25;
+    });
   } else if(mode3D === "q" && gAcousticVortex && gAcousticVortex.visible){
-    gAcousticVortex.rotation.y = -elapsed * 0.55 * spin;
+    gAcousticVortex.rotation.y = -tSec * 0.55 * spin;
     if(acousticState.phononPts){
       const pos = acousticState.phononPts.geometry.attributes.position.array;
       const count = pos.length / 3;
       for(let i = 0; i < count; i++){
         const isOut = (i & 1) === 0;
-        const baseR = isOut ? (1.05 + ((i * 0.14 + elapsed * 0.45 * spin) % 2.1)) : (0.92 - ((i * 0.07 + elapsed * 0.35 * spin) % 0.65));
-        const ang = (i / count) * Math.PI * 8 + elapsed * (isOut ? 1.1 : -1.8) * spin;
+        const baseR = isOut ? (1.05 + ((i * 0.14 + tSec * 0.45 * spin) % 2.1)) : (0.92 - ((i * 0.07 + tSec * 0.35 * spin) % 0.65));
+        const ang = (i / count) * Math.PI * 8 + tSec * (isOut ? 1.1 : -1.8) * spin;
         pos[i * 3] = baseR * Math.cos(ang);
         pos[i * 3 + 2] = baseR * Math.sin(ang);
       }
@@ -2551,11 +2561,31 @@ window.tickRegimes15_17 = function(dt, elapsed){
   } else if(mode3D === "r" && gHeimMetron && gHeimMetron.visible){
     heimMetronState.shells.forEach((sh, idx) => {
       const sgn = (idx % 2 === 0) ? 1 : -1;
-      sh.rotation.y = elapsed * 0.25 * (idx + 1) * 0.35 * sgn * spin;
-      sh.rotation.x = elapsed * 0.18 * sgn;
+      sh.rotation.y = tSec * 0.25 * (idx + 1) * 0.35 * sgn * spin;
+      sh.rotation.x = tSec * 0.18 * sgn;
     });
     if(heimMetronState.axes){
-      heimMetronState.axes.rotation.z = elapsed * 0.6 * spin;
+      heimMetronState.axes.rotation.z = tSec * 0.6 * spin;
     }
   }
 };
+
+// Standalone animation fallback if Regimes 15-17 are active without an external tick3D caller
+(function startRegimes15_17FallbackLoop(){
+  let prevMs = performance.now();
+  function loop(now){
+    const dt = (now - prevMs) * 0.001;
+    prevMs = now;
+    if(typeof mode3D !== "undefined" && (mode3D === "z" || mode3D === "q" || mode3D === "r")){
+      if(now - (window._reg15_17LastTickMs || 0) > 65){
+        window.tickRegimes15_17(dt, window._reg15_17ClockSec + Math.min(dt, 0.1));
+        if(typeof renderer !== "undefined" && renderer && typeof scene !== "undefined" && scene && typeof camera !== "undefined" && camera){
+          if(typeof composer !== "undefined" && composer && window.emgComposerHealthy) composer.render();
+          else renderer.render(scene, camera);
+        }
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();

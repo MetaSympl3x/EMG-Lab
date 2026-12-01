@@ -593,9 +593,13 @@ function init3DCore(){
     k: {lab:4, name:'RF Cavity Lab'},
     m: {lab:3, name:'Galactic BEC Lab'},
     g: {lab:2, name:'Quantum Sheaf Lab'},
-    f: {lab:0, name:'Particle Containment Lab'}
+    f: {lab:0, name:'Particle Containment Lab'},
+    l: {lab:1, name:'3D Hall-MHD Plasma Lab'},
+    w: {lab:2, name:'Dirac Bispinor & Klein Lab'},
+    v: {lab:1, name:'Vlasov-Poisson Phase Lab'},
+    y: {lab:5, name:'3D Hopfion & Toron Lab'}
   };
-  const SIM_ORDER = ['d','c','b','a','s','h','k','m','g','f'];
+  const SIM_ORDER = ['d','c','b','a','s','h','k','m','g','f','l','w','v','y'];
   window.syncSimulationLab = function(mode){
     const cfg = SIM_LAB_MAP[mode] || SIM_LAB_MAP.f;
     window.setLabScene(cfg.lab, cfg.name);

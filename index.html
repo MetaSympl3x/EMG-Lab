@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="7-Tier EMG Audit · Live Visual Trajectories · Full Python Harness in Browser (Pyodide)"/>
 <title>EMG Metronic Lab — 7-Tier Audit · Live Trajectories · Full Harness (v4 SOTA)</title>
 <script src="webgpu-compute-v4.js" defer></script>
-<script src="engine-3d-v4.js" defer></script>
+<script src="engine-3d-v5.js" defer></script>
 <script src="fbo-pde-v4.js" defer></script>
 <script src="advanced-fx-v4.js" defer></script>
 <script src="labs-v4.js" defer></script>
@@ -43,7 +43,7 @@
   <div class="tb-group">
     <div class="glass-pill">
       <button class="eng-btn on" id="tabViz">2D Panels (4)</button>
-      <button class="eng-btn" id="tab3D">3D WebGL (14)</button>
+      <button class="eng-btn" id="tab3D">3D WebGL (17)</button>
       <button class="eng-btn" id="tabGuide">Math Guide (21)</button>
       <button class="eng-btn" id="tabLabs">Sim Labs (8)</button>
       <button class="eng-btn" id="tabLog">Log</button>
@@ -64,6 +64,9 @@
         <option value="w">12 · Relativistic Dirac Bispinor &amp; Klein Tunneling (w)</option>
         <option value="v">13 · 2D+2V Vlasov–Poisson Phase-Space Vortices (v)</option>
         <option value="y">14 · 3D Magnetic Hopfion &amp; Toron Spintronics (y)</option>
+        <option value="z">15 · Non-Abelian Anyon Braiding &amp; Topological Qubits (z)</option>
+        <option value="q">16 · Analogue-Gravity Draining Vortex &amp; Hawking Phonons (q)</option>
+        <option value="r">17 · Heim Metron Condensation Zones &amp; R⁶/R¹² Eigenstates (r)</option>
       </select>
     </div>
     <div class="glass-pill" id="labScenePill" title="Cycle 3D simulations or click Lab name / Room buttons to cycle the 6 laboratory environments">
@@ -611,6 +614,18 @@ print(f"Smallest Non-Zero Dirac Singular Value = {np.min(np.abs(evals[np.abs(eva
       <div class="ctl"><label><span id="lblNewP1">Hall Scale d_i</span> <output id="vNewP1">0.65</output></label><input type="range" id="sNewP1" min="0.0" max="2.0" step="0.05" value="0.65" oninput="updateNewRegime3D()"></div>
       <div class="ctl"><label><span id="lblNewP2">MHD Stir Drive</span> <output id="vNewP2">1.20</output></label><input type="range" id="sNewP2" min="0.1" max="3.0" step="0.05" value="1.20" oninput="updateNewRegime3D()"></div>
       <button type="button" class="primary" onclick="resetNewRegime3D()">Reset Regime State</button>
+    </div>
+
+    <!-- 3D Regimes 15-17 (z: Anyon Braiding, q: Acoustic Horizon, r: Heim Metron Zones) -->
+    <div id="ctl3dRegimes15_17" class="hidden" style="display:flex;flex-direction:column;gap:5px;order:1">
+      <h2 id="hdrReg15_17">Topological &amp; Analogue Regime</h2>
+      <div class="ctl"><label><span id="lblReg15A">Braid Twist / Horizon Radius</span> <output id="vReg15A">1.00</output></label><input type="range" id="sReg15A" min="0.1" max="2.5" step="0.05" value="1.00" oninput="updateRegimes15_17()"></div>
+      <div class="ctl"><label><span id="lblReg15B">Anyon Exchange / Vortex Spin</span> <output id="vReg15B">1.15</output></label><input type="range" id="sReg15B" min="0.1" max="3.0" step="0.05" value="1.15" oninput="updateRegimes15_17()"></div>
+      <div class="grid2" id="braidActionRow">
+        <button type="button" class="primary" onclick="window.triggerAnyonBraidExchange?.(1)">Exchange σ₁ (+π/φ)</button>
+        <button type="button" onclick="window.triggerAnyonBraidExchange?.(-1)">Inverse σ₁⁻¹</button>
+      </div>
+      <button type="button" onclick="resetRegimes15_17()">Reset Regime 15–17</button>
     </div>
 
     <div id="ctl3dFieldParticle" class="hidden" style="display:flex;flex-direction:column;gap:5px">

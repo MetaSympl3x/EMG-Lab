@@ -4,7 +4,7 @@ function init3DCore(){
   elapsed3D = 0;
   const stage3dEl = $("stage3d");
   scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x040710, 0.025);
-  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120); camera.position.set(5.23, 3.68, 10.12);
+  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120); camera.position.set(6.825, 4.8, 13.2);
   const isMobileDev = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") || window.innerWidth <= 820;
   window.emgQualityTier = isMobileDev ? "low" : "high";
   renderer = new THREE.WebGLRenderer({ antialias: !isMobileDev, powerPreference: isMobileDev ? "default" : "high-performance" });
@@ -286,7 +286,7 @@ function init3DCore(){
   });
   orbit = new THREE.OrbitControls(camera, renderer.domElement);
   orbit.enableDamping = true; orbit.dampingFactor = 0.05; orbit.minDistance = 4.2; orbit.maxDistance = 28.0;
-  camGoalPos = new THREE.Vector3(7.59, 3.68, 10.12); camGoalLook = new THREE.Vector3(0, 0, 0);
+  camGoalPos = new THREE.Vector3(9.9, 4.8, 13.2); camGoalLook = new THREE.Vector3(0, 0, 0);
   orbit.addEventListener("start", () => { camTrans = false; });
 
   // Optional studio PMREM: never allowed to abort core scene initialization.
@@ -840,36 +840,7 @@ window.alignLabBaseToSimulation = function(){
   for(let s = 0; s < streamN; s++) streamPh[s] = Math.random() * TWO_PI_JS;
   streamGeo.setAttribute("position", new THREE.BufferAttribute(streamPos, 3));
   streamGeo.userData.streamPh = streamPh;
-  const particleGlowMat = (hex, baseSize=1.0, opacity=0.9) => new THREE.ShaderMaterial({
-    uniforms: { uColor: { value: new THREE.Color(hex) }, uSize: { value: baseSize }, uOpacity: { value: opacity } },
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
-    vertexShader: `
-      attribute float aSize;
-      varying float vSize;
-      void main(){
-        vec4 mv = modelViewMatrix * vec4(position,1.0);
-        float depthScale = clamp(8.0 / max(1.0, -mv.z), 0.42, 1.75);
-        vSize = aSize * depthScale;
-        gl_PointSize = uSize * vSize * 42.0 / max(1.0, -mv.z);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor; uniform float uOpacity; varying float vSize;
-      void main(){
-        vec2 p = gl_PointCoord - 0.5; float r = length(p);
-        float core = 1.0 - smoothstep(0.0, 0.23, r);
-        float halo = 1.0 - smoothstep(0.16, 0.50, r);
-        float a = (core * 0.95 + halo * 0.42) * uOpacity;
-        vec3 col = uColor * (0.72 + core * 1.55 + halo * 0.35);
-        gl_FragColor = vec4(col, a);
-      }
-    `
-  });
-  const streamSizes = new Float32Array(streamN);
-  for(let s=0;s<streamN;s++) streamSizes[s] = 0.72 + Math.random()*0.62;
-  streamGeo.setAttribute("aSize", new THREE.BufferAttribute(streamSizes,1));
-  streamPts = new THREE.Points(streamGeo, particleGlowMat("0x38bdf8".replace("0x","#"), 0.085, 0.82));
+  streamPts = new THREE.Points(streamGeo, new THREE.PointsMaterial({ size: 0.085, map: mkGlowTex("56,189,248"), transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false }));
   gCorpuscle.add(streamPts);
 
   eFieldGrp = new THREE.Group(); gCorpuscle.add(eFieldGrp);
@@ -1481,16 +1452,10 @@ window.alignLabBaseToSimulation = function(){
     const c = new THREE.Color().setHSL(0.54 - (r / 4.2) * 0.18, 0.88, 0.62); gC[i * 3] = c.r; gC[i * 3 + 1] = c.g; gC[i * 3 + 2] = c.b;
   }
   galGeo.setAttribute("position", new THREE.BufferAttribute(gP, 3)); galGeo.setAttribute("color", new THREE.BufferAttribute(gC, 3));
-  const galSizes = new Float32Array(2000);
-  for(let i=0;i<2000;i++) galSizes[i] = 0.62 + Math.random()*0.78;
-  galGeo.setAttribute("aSize", new THREE.BufferAttribute(galSizes,1));
-  const galParticleMat = new THREE.ShaderMaterial({
-    uniforms:{ uOpacity:{value:0.94} }, vertexColors:true, transparent:true, depthWrite:false,
-    blending:THREE.AdditiveBlending, toneMapped:false,
-    vertexShader:`attribute float aSize; varying vec3 vColor; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.0); vColor=color; gl_PointSize=0.10*aSize*42.0/max(1.0,-mv.z); gl_Position=projectionMatrix*mv; }`,
-    fragmentShader:`varying vec3 vColor; uniform float uOpacity; void main(){ vec2 p=gl_PointCoord-0.5; float r=length(p); float core=1.0-smoothstep(0.0,0.20,r); float halo=1.0-smoothstep(0.12,0.50,r); float a=(core*0.95+halo*0.38)*uOpacity; vec3 c=vColor*(0.72+core*1.45+halo*0.32); gl_FragColor=vec4(c,a); }`
-  });
-  galPts = new THREE.Points(galGeo, galParticleMat);
+  galPts = new THREE.Points(galGeo, new THREE.PointsMaterial({
+    size: 0.09, map: typeof mkGlowTex === "function" ? mkGlowTex("220,245,255") : null,
+    vertexColors: true, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false
+  }));
   gHalo.add(becSphere, galPts);
   // 2D GPU Ping-Pong FBO Gross-Pitaevskii (GPE) 128x128 Symplectic RK2 Rotating BEC Vortex Lattice
   window.gpeN = 128;
@@ -1832,7 +1797,7 @@ function init3D(){
         if(!scene) scene = new THREE.Scene();
         if(!camera) {
           camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
-          camera.position.set(5.23,3.68,10.12);
+          camera.position.set(6.825,4.8,13.2);
         }
         if(!renderer) {
           renderer = new THREE.WebGLRenderer({antialias:false, powerPreference:"default"});

@@ -175,22 +175,28 @@ function makePhotonGpu(){
   // RGBA channels: R = Ez, G = Hx, B = Hz, A = Az (Proca vector potential)
   const rtA = new THREE.WebGLRenderTarget(NX, NY, rtOpts);
   const rtB = new THREE.WebGLRenderTarget(NX, NY, rtOpts);
+  // Roden-Gedney (2000) CFS-CPML recursive convolution memory fields:
+  // R = psiHxz, G = psiHzx, B = psiEzx, A = psiEzz
+  const psiA = new THREE.WebGLRenderTarget(NX, NY, rtOpts);
+  const psiB = new THREE.WebGLRenderTarget(NX, NY, rtOpts);
 
-  // Static barrier + CPML grading mask texture (R = PEC barrier, G = sigmaX, B = sigmaZ)
+  const sigmaMax = (4 + 1) * 13.8 / (2 * PML * Math.min(dx, dz));
+  const kappaMax = 8.0, alphaMax = 0.05;
+  // Static barrier + normalized PML boundary depth mask (R = PEC barrier, G = distX_frac, B = distZ_frac)
   const maskData = new Float32Array(NX * NY * 4);
   for(let j = 0; j < NY; j++){
     const z = Z0 + j * dz;
     const inSlit = Math.abs(Math.abs(z) - slitSep * 0.5) <= slitW * 0.5;
     const dzP = Math.min(j, NY - 1 - j);
-    const sz = dzP < PML ? Math.pow((PML - dzP) / PML, 3.0) : 0.0;
+    const fz = dzP < PML ? (PML - dzP) / PML : 0.0;
     for(let i = 0; i < NX; i++){
       const dxP = Math.min(i, NX - 1 - i);
-      const sx = dxP < PML ? Math.pow((PML - dxP) / PML, 3.0) : 0.0;
+      const fx = dxP < PML ? (PML - dxP) / PML : 0.0;
       const pec = (!inSlit && i >= iBar && i <= iBar + 2) ? 1.0 : 0.0;
       const o = (j * NX + i) * 4;
       maskData[o] = pec;
-      maskData[o + 1] = sx;
-      maskData[o + 2] = sz;
+      maskData[o + 1] = fx;
+      maskData[o + 2] = fz;
       maskData[o + 3] = 1.0;
     }
   }
@@ -201,63 +207,146 @@ function makePhotonGpu(){
   const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const quadGeo = new THREE.PlaneGeometry(2, 2);
 
-  // Pass 1: Magnetic field Hx, Hz half-step with CPML exponential attenuation
-  const hMat = new THREE.ShaderMaterial({
+  const cpmlGlsl = `
+    vec3 cpmlCoeffs(float frac, float dt, float sigMax, float kapMax, float alpMax){
+      if(frac <= 0.0001) return vec3(1.0, 0.0, 0.0); // (kappa, b, a)
+      float f4 = frac * frac * frac * frac;
+      float sig = sigMax * f4;
+      float kap = 1.0 + (kapMax - 1.0) * f4;
+      float alp = alpMax * (1.0 - frac);
+      float b = exp(-dt * (sig / kap + alp));
+      float a = sig * (b - 1.0) / (kap * (sig + kap * alp) + 1e-12);
+      return vec3(kap, b, a);
+    }
+  `;
+
+  // Pass 1A: Update CPML magnetic auxiliary fields psiHxz, psiHzx -> psiB
+  const psiHMat = new THREE.ShaderMaterial({
     uniforms: {
-      uState: { value: rtA.texture },
-      uMask: { value: maskTex },
+      uState: { value: rtA.texture }, uPsi: { value: psiA.texture }, uMask: { value: maskTex },
       uTexel: { value: new THREE.Vector2(1 / NX, 1 / NY) },
-      uCx: { value: dt / dx }, uCz: { value: dt / dz },
-      uSigmaMax: { value: 0.24 }
+      uInvDx: { value: 1 / dx }, uInvDz: { value: 1 / dz }, uDt: { value: dt },
+      uSigMax: { value: sigmaMax }, uKapMax: { value: kappaMax }, uAlpMax: { value: alphaMax }
     },
     vertexShader: PASS_VS,
     fragmentShader: `precision highp float;
-      uniform sampler2D uState, uMask;
+      uniform sampler2D uState, uPsi, uMask;
       uniform vec2 uTexel;
-      uniform float uCx, uCz, uSigmaMax;
+      uniform float uInvDx, uInvDz, uDt, uSigMax, uKapMax, uAlpMax;
       varying vec2 vUv;
+      ${cpmlGlsl}
       void main(){
         vec4 s = texture2D(uState, vUv);
+        vec4 p = texture2D(uPsi, vUv);
         vec4 m = texture2D(uMask, vUv);
         float eUp = texture2D(uState, min(vec2(1.0) - uTexel * 0.5, vUv + vec2(0.0, uTexel.y))).r;
         float eRt = texture2D(uState, min(vec2(1.0) - uTexel * 0.5, vUv + vec2(uTexel.x, 0.0))).r;
-        float dZ = exp(-uSigmaMax * m.b);
-        float dX = exp(-uSigmaMax * m.g);
-        float Hx = s.g * dZ - uCz * (eUp - s.r);
-        float Hz = s.b * dX + uCx * (eRt - s.r);
+        vec3 cx = cpmlCoeffs(m.g, uDt, uSigMax, uKapMax, uAlpMax);
+        vec3 cz = cpmlCoeffs(m.b, uDt, uSigMax, uKapMax, uAlpMax);
+        float psiHxz = cz.y * p.r + cz.z * ((eUp - s.r) * uInvDz);
+        float psiHzx = cx.y * p.g + cx.z * ((eRt - s.r) * uInvDx);
+        gl_FragColor = vec4(psiHxz, psiHzx, p.b, p.a);
+      }`
+  });
+  const psiHScene = new THREE.Scene(); psiHScene.add(new THREE.Mesh(quadGeo, psiHMat));
+
+  // Pass 1B: Magnetic field Hx, Hz half-step with CFS-CPML + TF/SF Huygens source -> rtB
+  const hMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uState: { value: rtA.texture }, uPsi: { value: psiB.texture }, uMask: { value: maskTex },
+      uTexel: { value: new THREE.Vector2(1 / NX, 1 / NY) },
+      uCx: { value: dt / dx }, uCz: { value: dt / dz }, uDt: { value: dt },
+      uSigMax: { value: sigmaMax }, uKapMax: { value: kappaMax }, uAlpMax: { value: alphaMax },
+      uSrcLeftU: { value: (iSrc - 0.5) / NX }, uSrcIncE: { value: 0.0 }
+    },
+    vertexShader: PASS_VS,
+    fragmentShader: `precision highp float;
+      uniform sampler2D uState, uPsi, uMask;
+      uniform vec2 uTexel;
+      uniform float uCx, uCz, uDt, uSigMax, uKapMax, uAlpMax, uSrcLeftU, uSrcIncE;
+      varying vec2 vUv;
+      ${cpmlGlsl}
+      void main(){
+        vec4 s = texture2D(uState, vUv);
+        vec4 p = texture2D(uPsi, vUv);
+        vec4 m = texture2D(uMask, vUv);
+        float eUp = texture2D(uState, min(vec2(1.0) - uTexel * 0.5, vUv + vec2(0.0, uTexel.y))).r;
+        float eRt = texture2D(uState, min(vec2(1.0) - uTexel * 0.5, vUv + vec2(uTexel.x, 0.0))).r;
+        vec3 cx = cpmlCoeffs(m.g, uDt, uSigMax, uKapMax, uAlpMax);
+        vec3 cz = cpmlCoeffs(m.b, uDt, uSigMax, uKapMax, uAlpMax);
+        float Hx = s.g - uCz * (eUp - s.r) / cz.x - uDt * p.r;
+        float Hz = s.b + uCx * (eRt - s.r) / cx.x + uDt * p.g;
+        // TF/SF Huygens consistency correction on cell just left of source plane
+        if(abs(vUv.x - uSrcLeftU) < uTexel.x * 0.45){
+          float z = (vUv.y - 0.5) * 6.0;
+          Hz -= uCx * uSrcIncE * exp(-(z * z) / 6.0);
+        }
         gl_FragColor = vec4(s.r, Hx, Hz, s.a);
       }`
   });
   const hScene = new THREE.Scene(); hScene.add(new THREE.Mesh(quadGeo, hMat));
 
-  // Pass 2: Electric field Ez & Proca potential Az step + soft Gaussian wave source + pulse
+  // Pass 2A: Update CPML electric auxiliary fields psiEzx, psiEzz -> psiA
+  const psiEMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uState: { value: rtB.texture }, uPsi: { value: psiB.texture }, uMask: { value: maskTex },
+      uTexel: { value: new THREE.Vector2(1 / NX, 1 / NY) },
+      uInvDx: { value: 1 / dx }, uInvDz: { value: 1 / dz }, uDt: { value: dt },
+      uSigMax: { value: sigmaMax }, uKapMax: { value: kappaMax }, uAlpMax: { value: alphaMax }
+    },
+    vertexShader: PASS_VS,
+    fragmentShader: `precision highp float;
+      uniform sampler2D uState, uPsi, uMask;
+      uniform vec2 uTexel;
+      uniform float uInvDx, uInvDz, uDt, uSigMax, uKapMax, uAlpMax;
+      varying vec2 vUv;
+      ${cpmlGlsl}
+      void main(){
+        vec4 s = texture2D(uState, vUv);
+        vec4 p = texture2D(uPsi, vUv);
+        vec4 m = texture2D(uMask, vUv);
+        float hxDn = texture2D(uState, max(uTexel * 0.5, vUv - vec2(0.0, uTexel.y))).g;
+        float hzLt = texture2D(uState, max(uTexel * 0.5, vUv - vec2(uTexel.x, 0.0))).b;
+        vec3 cx = cpmlCoeffs(m.g, uDt, uSigMax, uKapMax, uAlpMax);
+        vec3 cz = cpmlCoeffs(m.b, uDt, uSigMax, uKapMax, uAlpMax);
+        float psiEzx = cx.y * p.b + cx.z * ((s.b - hzLt) * uInvDx);
+        float psiEzz = cz.y * p.a + cz.z * ((s.g - hxDn) * uInvDz);
+        gl_FragColor = vec4(p.r, p.g, psiEzx, psiEzz);
+      }`
+  });
+  const psiEScene = new THREE.Scene(); psiEScene.add(new THREE.Mesh(quadGeo, psiEMat));
+
+  // Pass 2B: Electric field Ez & Proca potential Az step + CFS-CPML + TF/SF Huygens source -> rtA
   const eMat = new THREE.ShaderMaterial({
     uniforms: {
-      uState: { value: rtB.texture },
-      uMask: { value: maskTex },
+      uState: { value: rtB.texture }, uPsi: { value: psiA.texture }, uMask: { value: maskTex },
       uTexel: { value: new THREE.Vector2(1 / NX, 1 / NY) },
       uCx: { value: dt / dx }, uCz: { value: dt / dz }, uDt: { value: dt },
-      uM2: { value: 0.55 * 0.55 }, uSigmaMax: { value: 0.24 },
+      uM2: { value: 0.55 * 0.55 },
+      uSigMax: { value: sigmaMax }, uKapMax: { value: kappaMax }, uAlpMax: { value: alphaMax },
       uSrcU: { value: (iSrc + 0.5) / NX }, uSrcAmp: { value: 0.0 },
       uPulseAmp: { value: 0.0 }
     },
     vertexShader: PASS_VS,
     fragmentShader: `precision highp float;
-      uniform sampler2D uState, uMask;
+      uniform sampler2D uState, uPsi, uMask;
       uniform vec2 uTexel;
-      uniform float uCx, uCz, uDt, uM2, uSigmaMax, uSrcU, uSrcAmp, uPulseAmp;
+      uniform float uCx, uCz, uDt, uM2, uSigMax, uKapMax, uAlpMax, uSrcU, uSrcAmp, uPulseAmp;
       varying vec2 vUv;
+      ${cpmlGlsl}
       void main(){
         vec4 m = texture2D(uMask, vUv);
         if(m.r > 0.5){ gl_FragColor = vec4(0.0); return; }
         vec4 s = texture2D(uState, vUv);
+        vec4 p = texture2D(uPsi, vUv);
         float hxDn = texture2D(uState, max(uTexel * 0.5, vUv - vec2(0.0, uTexel.y))).g;
         float hzLt = texture2D(uState, max(uTexel * 0.5, vUv - vec2(uTexel.x, 0.0))).b;
-        float damp = exp(-uSigmaMax * (m.g + m.b));
-        float E = s.r * damp + (s.b - hzLt) * uCx - (s.g - hxDn) * uCz - uDt * uM2 * s.a;
-        float A = s.a * damp - uDt * E;
-        // Soft continuous slit illuminator
-        if(abs(vUv.x - uSrcU) < uTexel.x * 0.65){
+        vec3 cx = cpmlCoeffs(m.g, uDt, uSigMax, uKapMax, uAlpMax);
+        vec3 cz = cpmlCoeffs(m.b, uDt, uSigMax, uKapMax, uAlpMax);
+        float E = s.r + (s.b - hzLt) * uCx / cx.x - (s.g - hxDn) * uCz / cz.x + uDt * (p.b - p.a) - uDt * uM2 * s.a;
+        float A = s.a - uDt * E;
+        // Unidirectional TF/SF Huygens source injection
+        if(abs(vUv.x - uSrcU) < uTexel.x * 0.45){
           float z = (vUv.y - 0.5) * 6.0;
           E += uSrcAmp * exp(-(z * z) / 6.0);
         }
@@ -366,14 +455,28 @@ function makePhotonGpu(){
     const w = Math.sqrt(S.k * S.k + m2);
     eMat.uniforms.uM2.value = m2;
     for(let s = 0; s < n; s++){
+      const incE = S.amp * Math.min(1, S.t / 3.0) * Math.sin(w * S.t) * 1.35;
       S.t += dt;
-      // Pass 1: rtA -> rtB (update Hx, Hz)
+      // Pass 1A: update CPML H auxiliary fields -> psiB
+      psiHMat.uniforms.uState.value = rtA.texture;
+      psiHMat.uniforms.uPsi.value = psiA.texture;
+      renderer.setRenderTarget(psiB);
+      renderer.render(psiHScene, orthoCam);
+      // Pass 1B: update Hx, Hz with CFS-CPML + TF/SF Huygens consistency -> rtB
       hMat.uniforms.uState.value = rtA.texture;
+      hMat.uniforms.uPsi.value = psiB.texture;
+      hMat.uniforms.uSrcIncE.value = incE;
       renderer.setRenderTarget(rtB);
       renderer.render(hScene, orthoCam);
-      // Pass 2: rtB -> rtA (update Ez, Az + source)
+      // Pass 2A: update CPML E auxiliary fields -> psiA
+      psiEMat.uniforms.uState.value = rtB.texture;
+      psiEMat.uniforms.uPsi.value = psiB.texture;
+      renderer.setRenderTarget(psiA);
+      renderer.render(psiEScene, orthoCam);
+      // Pass 2B: update Ez, Az with CFS-CPML + TF/SF source -> rtA
       eMat.uniforms.uState.value = rtB.texture;
-      eMat.uniforms.uSrcAmp.value = S.amp * Math.min(1, S.t / 3.0) * Math.sin(w * S.t) * dt * 2.4;
+      eMat.uniforms.uPsi.value = psiA.texture;
+      eMat.uniforms.uSrcAmp.value = incE * (dt / dx);
       eMat.uniforms.uPulseAmp.value = S._pendingPulse;
       S._pendingPulse = 0;
       renderer.setRenderTarget(rtA);

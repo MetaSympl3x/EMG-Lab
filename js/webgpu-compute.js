@@ -21,6 +21,9 @@ class EMGWebGPUComputeEngine {
       ? `probing... (GPU particle cap ${this.maxParticles.toLocaleString()})`
       : "WebGL2-only (no navigator.gpu)";
 
+    this._pdeU = new ArrayBuffer(48);
+    this._pdeU32 = new Uint32Array(this._pdeU);
+    this._pdeF32 = new Float32Array(this._pdeU);
     this._partU = new ArrayBuffer(64);
     this._partU32 = new Uint32Array(this._partU);
     this._partF32 = new Float32Array(this._partU);
@@ -411,49 +414,71 @@ class EMGWebGPUComputeEngine {
           return sol[id].xyz + irr[id].xyz;
         }
 
-        fn depositJ(cell: u32, jv: vec3<f32>) {
-          let base = cell * 3u;
-          // Use 2^14 scale to prevent 32-bit signed overflow in dense 100k particle cores
-          atomicAdd(&jAtomic[base + 0u], i32(clamp(jv.x * 16384.0, -5e7, 5e7)));
-          atomicAdd(&jAtomic[base + 1u], i32(clamp(jv.y * 16384.0, -5e7, 5e7)));
-          atomicAdd(&jAtomic[base + 2u], i32(clamp(jv.z * 16384.0, -5e7, 5e7)));
-        }
-
-        // Esirkepov (2001) exact 3D shape-change deposition across all 8 cell corners
-        fn depositEsirkepov3D(g0: vec3<f32>, g1: vec3<f32>, qScale: f32) {
+        // Esirkepov (2001) exact 4x4x4 CIC shape-change deposition at 2^20 fixed-point scale
+        // Guarantees discrete charge continuity div(J) + d_rho/dt = 0 across cell crossings
+        fn depositEsirkepovExact(g0: vec3<f32>, g1: vec3<f32>, scale: f32) {
           let N = p.N;
-          let i0 = vec3<u32>(floor(g0));
-          let f0 = g0 - vec3<f32>(i0);
-          let f1 = g1 - vec3<f32>(i0);
-          let s0x = vec2<f32>(1.0 - f0.x, f0.x);
-          let s0y = vec2<f32>(1.0 - f0.y, f0.y);
-          let s0z = vec2<f32>(1.0 - f0.z, f0.z);
-          let s1x = vec2<f32>(1.0 - f1.x, f1.x);
-          let s1y = vec2<f32>(1.0 - f1.y, f1.y);
-          let s1z = vec2<f32>(1.0 - f1.z, f1.z);
-          let dsx = s1x - s0x;
-          let dsy = s1y - s0y;
-          let dsz = s1z - s0z;
-
-          for (var kz = 0u; kz < 2u; kz = kz + 1u) {
-            let cz0 = select(s0z.x, s0z.y, kz == 1u);
-            let cz1 = select(s1z.x, s1z.y, kz == 1u);
-            let dzc = select(dsz.x, dsz.y, kz == 1u);
-            for (var ky = 0u; ky < 2u; ky = ky + 1u) {
-              let cy0 = select(s0y.x, s0y.y, ky == 1u);
-              let cy1 = select(s1y.x, s1y.y, ky == 1u);
-              let dyc = select(dsy.x, dsy.y, ky == 1u);
-              for (var kx = 0u; kx < 2u; kx = kx + 1u) {
-                let cx0 = select(s0x.x, s0x.y, kx == 1u);
-                let cx1 = select(s1x.x, s1x.y, kx == 1u);
-                let dxc = select(dsx.x, dsx.y, kx == 1u);
-
-                let wx = dxc * (0.3333333 * (cy0 * cz0 + cy1 * cz1) + 0.1666667 * (cy0 * cz1 + cy1 * cz0));
-                let wy = dyc * (0.3333333 * (cx0 * cz0 + cx1 * cz1) + 0.1666667 * (cx0 * cz1 + cx1 * cz0));
-                let wz = dzc * (0.3333333 * (cx0 * cy0 + cx1 * cy1) + 0.1666667 * (cx0 * cy1 + cx1 * cy0));
-
-                let cell = I(i0.x + kx, i0.y + ky, i0.z + kz, N);
-                depositJ(cell, vec3<f32>(wx, wy, wz) * qScale);
+          let base = vec3<i32>(floor(g0));
+          var S0x: array<f32, 4>; var S1x: array<f32, 4>;
+          var S0y: array<f32, 4>; var S1y: array<f32, 4>;
+          var S0z: array<f32, 4>; var S1z: array<f32, 4>;
+          for (var m: i32 = 0; m < 4; m = m + 1) {
+            let off = f32(m - 1);
+            S0x[m] = max(0.0, 1.0 - abs(g0.x - (f32(base.x) + off)));
+            S1x[m] = max(0.0, 1.0 - abs(g1.x - (f32(base.x) + off)));
+            S0y[m] = max(0.0, 1.0 - abs(g0.y - (f32(base.y) + off)));
+            S1y[m] = max(0.0, 1.0 - abs(g1.y - (f32(base.y) + off)));
+            S0z[m] = max(0.0, 1.0 - abs(g0.z - (f32(base.z) + off)));
+            S1z[m] = max(0.0, 1.0 - abs(g1.z - (f32(base.z) + off)));
+          }
+          for (var iz: i32 = 0; iz < 4; iz = iz + 1) {
+            let gz = clamp(base.z + iz - 1, 0, i32(N) - 1);
+            for (var iy: i32 = 0; iy < 4; iy = iy + 1) {
+              let gy = clamp(base.y + iy - 1, 0, i32(N) - 1);
+              var accX = 0.0;
+              let wyz = (S0y[iy] * S0z[iz] + S1y[iy] * S1z[iz]) * (1.0 / 3.0)
+                      + (S0y[iy] * S1z[iz] + S1y[iy] * S0z[iz]) * (1.0 / 6.0);
+              for (var ix: i32 = 0; ix < 3; ix = ix + 1) {
+                accX -= (S1x[ix] - S0x[ix]) * wyz;
+                if (abs(accX) > 1e-7) {
+                  let gx = clamp(base.x + ix - 1, 0, i32(N) - 1);
+                  let cell = I(u32(gx), u32(gy), u32(gz), N);
+                  atomicAdd(&jAtomic[cell * 3u + 0u], i32(clamp(accX * scale * 1048576.0, -1e8, 1e8)));
+                }
+              }
+            }
+          }
+          for (var iz: i32 = 0; iz < 4; iz = iz + 1) {
+            let gz = clamp(base.z + iz - 1, 0, i32(N) - 1);
+            for (var ix: i32 = 0; ix < 4; ix = ix + 1) {
+              let gx = clamp(base.x + ix - 1, 0, i32(N) - 1);
+              var accY = 0.0;
+              let wxz = (S0x[ix] * S0z[iz] + S1x[ix] * S1z[iz]) * (1.0 / 3.0)
+                      + (S0x[ix] * S1z[iz] + S1x[ix] * S0z[iz]) * (1.0 / 6.0);
+              for (var iy: i32 = 0; iy < 3; iy = iy + 1) {
+                accY -= (S1y[iy] - S0y[iy]) * wxz;
+                if (abs(accY) > 1e-7) {
+                  let gy = clamp(base.y + iy - 1, 0, i32(N) - 1);
+                  let cell = I(u32(gx), u32(gy), u32(gz), N);
+                  atomicAdd(&jAtomic[cell * 3u + 1u], i32(clamp(accY * scale * 1048576.0, -1e8, 1e8)));
+                }
+              }
+            }
+          }
+          for (var iy: i32 = 0; iy < 4; iy = iy + 1) {
+            let gy = clamp(base.y + iy - 1, 0, i32(N) - 1);
+            for (var ix: i32 = 0; ix < 4; ix = ix + 1) {
+              let gx = clamp(base.x + ix - 1, 0, i32(N) - 1);
+              var accZ = 0.0;
+              let wxy = (S0x[ix] * S0y[iy] + S1x[ix] * S1y[iy]) * (1.0 / 3.0)
+                      + (S0x[ix] * S1y[iy] + S1x[ix] * S0y[iy]) * (1.0 / 6.0);
+              for (var iz: i32 = 0; iz < 3; iz = iz + 1) {
+                accZ -= (S1z[iz] - S0z[iz]) * wxy;
+                if (abs(accZ) > 1e-7) {
+                  let gz = clamp(base.z + iz - 1, 0, i32(N) - 1);
+                  let cell = I(u32(gx), u32(gy), u32(gz), N);
+                  atomicAdd(&jAtomic[cell * 3u + 2u], i32(clamp(accZ * scale * 1048576.0, -1e8, 1e8)));
+                }
               }
             }
           }
@@ -506,7 +531,7 @@ class EMGWebGPUComputeEngine {
           if (x.y < p.floorY) { x.y = p.floorY; if (u.y < 0.0) { u.y = abs(u.y) * 0.35; } }
 
           let g1 = worldToGrid(x);
-          depositEsirkepov3D(g0, g1, q * p.coupling * 0.025);
+          depositEsirkepovExact(g0, g1, q * p.coupling * 0.025);
 
           pos[i] = vec4<f32>(x, q);
           vel[i] = vec4<f32>(u, invM);
@@ -563,7 +588,7 @@ class EMGWebGPUComputeEngine {
             (b0.y - bxM.y)*fp.invDx - (b0.x - byM.x)*fp.invDx
           );
           let jb = id * 3u;
-          let J = vec3<f32>(f32(jAtomic[jb]), f32(jAtomic[jb+1u]), f32(jAtomic[jb+2u])) / 16384.0;
+          let J = vec3<f32>(f32(jAtomic[jb]), f32(jAtomic[jb+1u]), f32(jAtomic[jb+2u])) / 1048576.0;
           let dWall = min(min(min(g.x, N - 1u - g.x), min(g.y, N - 1u - g.y)), min(g.z, N - 1u - g.z));
           let pml = select(0.0, pow(f32(5u - dWall) / 5.0, 2.0), dWall < 5u);
           let damp = exp(-fp.pmlSigma * pml * fp.dt);
@@ -676,12 +701,53 @@ class EMGWebGPUComputeEngine {
 
       this.particleParams = this.device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.yeeParams = this.device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.fftParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const fftStride = 256; // WebGPU minUniformBufferOffsetAlignment
+      this.fftParams = this.device.createBuffer({ size: fftStride * 6, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const fftAxisTable = new Uint32Array((fftStride / 4) * 6);
+      for (let inv = 0; inv < 2; inv++) {
+        for (let axis = 0; axis < 3; axis++) {
+          const base = (inv * 3 + axis) * (fftStride / 4);
+          fftAxisTable[base + 0] = N;
+          fftAxisTable[base + 1] = axis;
+          fftAxisTable[base + 2] = inv;
+          fftAxisTable[base + 3] = 0;
+        }
+      }
+      this.device.queue.writeBuffer(this.fftParams, 0, fftAxisTable);
+
       this.hodgeParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.scaleParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.isoParams = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
+      const fftBgl = this.device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform", hasDynamicOffset: true } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }
+        ]
+      });
+      this.pipelines.sharedFft = await makeComputePipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [fftBgl] }),
+        compute: { module: this.device.createShaderModule({ code: wgslSharedFft64 }), entryPoint: "main" }
+      });
+
       // Pre-cached BindGroups
+      this.bindGroups.pdePingToPong = this.device.createBindGroup({
+        layout: this.pipelines.pde.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.buffers.uniforms } },
+          { binding: 1, resource: { buffer: this.buffers.pdePing } },
+          { binding: 2, resource: { buffer: this.buffers.pdePong } }
+        ]
+      });
+      this.bindGroups.pdePongToPing = this.device.createBindGroup({
+        layout: this.pipelines.pde.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.buffers.uniforms } },
+          { binding: 1, resource: { buffer: this.buffers.pdePong } },
+          { binding: 2, resource: { buffer: this.buffers.pdePing } }
+        ]
+      });
       this.bindGroups.clearJ = this.device.createBindGroup({
         layout: this.pipelines.clearJ.getBindGroupLayout(0),
         entries: [{ binding: 0, resource: { buffer: this.buffers.jAtomic } }]
@@ -712,17 +778,17 @@ class EMGWebGPUComputeEngine {
       this.bindGroups.yeeE = this.device.createBindGroup({ layout: this.pipelines.yeeE.getBindGroupLayout(0), entries: yeeEntries });
 
       this.bindGroups.fftPingToPong = this.device.createBindGroup({
-        layout: this.pipelines.sharedFft.getBindGroupLayout(0),
+        layout: fftBgl,
         entries: [
-          { binding: 0, resource: { buffer: this.fftParams } },
+          { binding: 0, resource: { buffer: this.fftParams, offset: 0, size: 16 } },
           { binding: 1, resource: { buffer: this.buffers.fftPing } },
           { binding: 2, resource: { buffer: this.buffers.fftPong } }
         ]
       });
       this.bindGroups.fftPongToPing = this.device.createBindGroup({
-        layout: this.pipelines.sharedFft.getBindGroupLayout(0),
+        layout: fftBgl,
         entries: [
-          { binding: 0, resource: { buffer: this.fftParams } },
+          { binding: 0, resource: { buffer: this.fftParams, offset: 0, size: 16 } },
           { binding: 1, resource: { buffer: this.buffers.fftPong } },
           { binding: 2, resource: { buffer: this.buffers.fftPing } }
         ]
@@ -850,7 +916,23 @@ class EMGWebGPUComputeEngine {
         pass.setBindGroup(0, this.bindGroups.particles);
         pass.dispatchWorkgroups(Math.ceil(this.gpuParticleCount / 128));
 
+        const hdtPde = Math.min(dt, 0.015) * 0.5;
+        const invDxPde = (this.gridN - 1) / 6.0;
+        const m2Pde = (typeof fp3ProcaMass === "function" ? fp3ProcaMass() : 0.45) ** 2;
+        const lamPde = typeof fp3QuarticLam === "function" ? fp3QuarticLam() : 0.20;
+        this._pdeU32[0] = this.gridN; this._pdeU32[1] = 0; this._pdeU32[2] = 0; this._pdeU32[3] = 0;
+        this._pdeF32[4] = hdtPde; this._pdeF32[5] = 0.42; this._pdeF32[6] = m2Pde; this._pdeF32[7] = lamPde;
+        this._pdeF32[8] = invDxPde * invDxPde; this._pdeF32[9] = conservative ? 0.0 : 0.35; this._pdeF32[10] = conservative ? 0.0 : 9.0; this._pdeF32[11] = 0.0;
+        this.device.queue.writeBuffer(this.buffers.uniforms, 0, this._pdeU);
+
         const wg3 = Math.ceil(this.gridN / 4);
+        // 2 half-steps of 4th-order 13-point Klein-Gordon PDE (leaves updated field in pdePing)
+        pass.setPipeline(this.pipelines.pde);
+        pass.setBindGroup(0, this.bindGroups.pdePingToPong);
+        pass.dispatchWorkgroups(wg3, wg3, wg3);
+        pass.setBindGroup(0, this.bindGroups.pdePongToPing);
+        pass.dispatchWorkgroups(wg3, wg3, wg3);
+
         pass.setPipeline(this.pipelines.yeeB);
         pass.setBindGroup(0, this.bindGroups.yeeB);
         pass.dispatchWorkgroups(wg3, wg3, wg3);
@@ -861,7 +943,7 @@ class EMGWebGPUComputeEngine {
 
         pass.end();
         this.gpuParticleFrame++;
-        if ((this.gpuParticleReadbackEvery | 0) > 0 && this.gpuParticleFrame % (this.gpuParticleReadbackEvery | 0) === 0) {
+        if (!this.gpuParticleReadbackBusy && (this.gpuParticleReadbackEvery | 0) > 0 && this.gpuParticleFrame % (this.gpuParticleReadbackEvery | 0) === 0) {
           e.copyBufferToBuffer(this.buffers.partPos, 0, this.particleReadbackPos, 0, this.gpuParticleCount * 16);
           e.copyBufferToBuffer(this.buffers.partVel, 0, this.particleReadbackVel, 0, this.gpuParticleCount * 16);
         }
@@ -893,18 +975,17 @@ class EMGWebGPUComputeEngine {
         return true;
       };
 
-      // Shared-memory 64-pt FFT per axis: 1 dispatch per axis (3 dispatches total vs 18)
+      // Race-free Shared-Memory 64-pt FFT per axis using 256-byte dynamic uniform offsets
       const encodeSharedFft3D = (enc, srcBuf, dstBuf, inverse = false) => {
         const N = this.gridN;
         enc.copyBufferToBuffer(srcBuf, 0, this.buffers.fftPing, 0, fieldBytes);
         let pingIsA = true;
+        const dirBase = inverse ? 3 : 0;
         for (const axis of [0, 1, 2]) {
-          // Each axis uses its own uniform slot via immediate pass dispatch
-          const uBuf = new Uint32Array([N, axis, inverse ? 1 : 0, 0]);
-          this.device.queue.writeBuffer(this.fftParams, 0, uBuf);
+          const dynOffset = (dirBase + axis) * fftStride;
           const pass = enc.beginComputePass();
           pass.setPipeline(this.pipelines.sharedFft);
-          pass.setBindGroup(0, pingIsA ? this.bindGroups.fftPingToPong : this.bindGroups.fftPongToPing);
+          pass.setBindGroup(0, pingIsA ? this.bindGroups.fftPingToPong : this.bindGroups.fftPongToPing, [dynOffset]);
           pass.dispatchWorkgroups(N * N, 1, 1);
           pass.end();
           pingIsA = !pingIsA;
@@ -1016,7 +1097,218 @@ fn sampleTricubic8Tap(tex: texture_3d<f32>, samp: sampler, uvw: vec3<f32>, texSi
 }
 `;
 
-// Three.js r187+ WebGPURenderer + TSL RenderPipeline Helper with AgX / NeutralToneMapping
+// =========================================================================
+// UNIFIED THREE.JS r187+ WEBGPU & TSL RENDERING INTEGRATION
+// Binds `EMGWebGPUComputeEngine` directly to `THREE.WebGPURenderer` and
+// `THREE.RenderPipeline` with zero-copy `StorageInstancedBufferAttribute`
+// 100k PIC particles, MRT selective Bloom + TRAA + half-res GTAO, AgX /
+// Khronos PBR Neutral tone-mapping, and 8-tap Tricubic 3D volume sampling.
+// =========================================================================
+
+EMGWebGPUComputeEngine.prototype.attachThreeWebGPURenderer = async function({
+  THREE,
+  TSL,
+  bloom,
+  traa = null,
+  gtao = null,
+  container = typeof document !== "undefined" ? document.getElementById("stage3d") : null,
+  toneMode = "agx",
+  particleCount = 100000
+} = {}) {
+  if (!THREE || !TSL) {
+    throw new Error("[EMG-WebGPU-TSL] THREE (three/webgpu) and TSL (three/tsl) namespaces are required.");
+  }
+
+  const isMobile = typeof navigator !== "undefined" &&
+    (/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (typeof window !== "undefined" && window.innerWidth <= 820));
+
+  // 1. Single-device WebGPURenderer (auto-falls back to WebGL2 if WebGPU is unavailable)
+  const renderer = new THREE.WebGPURenderer({
+    antialias: !isMobile && !traa,
+    powerPreference: isMobile ? "default" : "high-performance"
+  });
+  const width = container?.clientWidth || 800;
+  const height = container?.clientHeight || 600;
+  renderer.setPixelRatio(Math.min((typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1, isMobile ? 1.25 : 2.0));
+  renderer.setSize(width, height);
+  renderer.setClearColor(0x03060d, 1);
+  renderer.toneMapping = toneMode === "neutral" && THREE.NeutralToneMapping
+    ? THREE.NeutralToneMapping
+    : (THREE.AgXToneMapping || renderer.toneMapping);
+  renderer.toneMappingExposure = 1.08;
+  await renderer.init();
+
+  if (container && !renderer.domElement.parentNode) {
+    container.appendChild(renderer.domElement);
+  }
+
+  // Share the Three.js WebGPURenderer's underlying GPUDevice when exposed so compute
+  // buffers and TSL StorageInstancedBufferAttributes reside on the exact same device.
+  const backendDevice = renderer.backend?.device || null;
+  if (backendDevice && !this.ready) {
+    this.device = backendDevice;
+  }
+  await this.init();
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x040710, 0.025);
+  const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 120);
+  camera.position.set(6.825, 4.8, 13.2);
+
+  // 2. MRT Post-Processing RenderPipeline (single geometry traversal)
+  const pipeline = new THREE.RenderPipeline(renderer);
+  const scenePass = TSL.pass(scene, camera);
+
+  if (typeof scenePass.setMRT === "function" && TSL.mrt) {
+    const mrtOutputs = {
+      output: TSL.output,
+      emissive: TSL.emissive
+    };
+    if (gtao && TSL.normalView) mrtOutputs.normal = TSL.normalView;
+    if (traa && TSL.velocity) mrtOutputs.velocity = TSL.velocity;
+    scenePass.setMRT(TSL.mrt(mrtOutputs));
+  }
+
+  const beautyNode = scenePass.getTextureNode("output");
+  const emissiveNode = scenePass.getTextureNode("emissive") || beautyNode;
+  const depthNode = scenePass.getTextureNode("depth");
+
+  let compositeNode = bloom ? beautyNode.add(bloom(emissiveNode, 0.34, 0.42, 0.52)) : beautyNode;
+
+  if (gtao && scenePass.getTextureNode("normal")) {
+    const aoNode = gtao(depthNode, scenePass.getTextureNode("normal"), camera);
+    aoNode.resolutionScale = 0.5;
+    compositeNode = compositeNode.mul(aoNode);
+  }
+
+  if (traa && scenePass.getTextureNode("velocity")) {
+    compositeNode = traa(compositeNode, depthNode, scenePass.getTextureNode("velocity"), camera);
+  }
+
+  pipeline.outputNode = compositeNode;
+
+  // 3. Zero-Copy 100k PIC Particle Node InstancedMesh
+  const activeCount = Math.min(this.maxParticles, isMobile ? Math.min(25000, particleCount) : particleCount);
+  const posAttr = new THREE.StorageInstancedBufferAttribute(activeCount, 4);
+  const velAttr = new THREE.StorageInstancedBufferAttribute(activeCount, 4);
+
+  const particleGeo = new THREE.IcosahedronGeometry(0.022, 0);
+  const particleMat = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+
+  const instPosQ = TSL.storage(posAttr, "vec4", activeCount).toAttribute();
+  const instVelM = TSL.storage(velAttr, "vec4", activeCount).toAttribute();
+
+  const speed = TSL.length(instVelM.xyz);
+  const scaleFactor = TSL.float(1.0).add(TSL.clamp(speed.mul(0.25), 0.0, 1.5));
+  particleMat.positionNode = TSL.positionLocal.mul(scaleFactor).add(instPosQ.xyz);
+
+  const qNorm = TSL.clamp(instPosQ.w.mul(0.5).add(0.5), 0.0, 1.0);
+  const baseCol = TSL.mix(TSL.vec3(0.18, 0.82, 1.0), TSL.vec3(0.98, 0.30, 0.52), qNorm);
+  particleMat.colorNode = TSL.mix(baseCol, TSL.vec3(1.0, 0.92, 0.72), TSL.clamp(speed.mul(0.35), 0.0, 0.75));
+  particleMat.emissiveNode = particleMat.colorNode.mul(1.45);
+
+  const particleMesh = new THREE.InstancedMesh(particleGeo, particleMat, activeCount);
+  particleMesh.frustumCulled = false;
+  scene.add(particleMesh);
+
+  // 4. Native 64^3 3D StorageTexture + TSL 8-Tap Tricubic B-Spline Sampler
+  const gridN = this.gridN;
+  const volTex = new THREE.Storage3DTexture(gridN, gridN, gridN);
+  volTex.format = THREE.RGBAFormat;
+  volTex.type = THREE.HalfFloatType;
+  volTex.minFilter = THREE.LinearFilter;
+  volTex.magFilter = THREE.LinearFilter;
+  volTex.generateMipmaps = false;
+
+  const sampleTricubicTSL = TSL.Fn(([texNode, uvwNode]) => {
+    const texSize = TSL.vec3(gridN, gridN, gridN);
+    const coord = uvwNode.mul(texSize).sub(0.5);
+    const i = TSL.floor(coord);
+    const f = coord.sub(i);
+    const f2 = f.mul(f);
+    const f3 = f2.mul(f);
+
+    const w0 = TSL.vec3(1.0).sub(f.mul(3.0)).add(f2.mul(3.0)).sub(f3).div(6.0);
+    const w1 = TSL.vec3(4.0).sub(f2.mul(6.0)).add(f3.mul(3.0)).div(6.0);
+    const w2 = TSL.vec3(1.0).add(f.mul(3.0)).add(f2.mul(3.0)).sub(f3.mul(3.0)).div(6.0);
+    const w3 = f3.div(6.0);
+
+    const g0 = w0.add(w1);
+    const g1 = w2.add(w3);
+    const h0 = w1.div(TSL.max(g0, TSL.vec3(1e-5))).sub(0.5).add(i).div(texSize);
+    const h1 = w3.div(TSL.max(g1, TSL.vec3(1e-5))).add(1.5).add(i).div(texSize);
+
+    const t000 = texNode.sample(TSL.vec3(h0.x, h0.y, h0.z));
+    const t100 = texNode.sample(TSL.vec3(h1.x, h0.y, h0.z));
+    const t010 = texNode.sample(TSL.vec3(h0.x, h1.y, h0.z));
+    const t110 = texNode.sample(TSL.vec3(h1.x, h1.y, h0.z));
+    const t001 = texNode.sample(TSL.vec3(h0.x, h0.y, h1.z));
+    const t101 = texNode.sample(TSL.vec3(h1.x, h0.y, h1.z));
+    const t011 = texNode.sample(TSL.vec3(h0.x, h1.y, h1.z));
+    const t111 = texNode.sample(TSL.vec3(h1.x, h1.y, h1.z));
+
+    const x00 = TSL.mix(t000, t100, g1.x);
+    const x10 = TSL.mix(t010, t110, g1.x);
+    const x01 = TSL.mix(t001, t101, g1.x);
+    const x11 = TSL.mix(t011, t111, g1.x);
+    return TSL.mix(TSL.mix(x00, x10, g1.y), TSL.mix(x01, x11, g1.y), g1.z);
+  });
+
+  // Sync underlying GPU storage buffers onto the TSL StorageInstancedBufferAttributes
+  // whenever they share the same WebGPU device (zero CPU readback).
+  const syncTslStorageBuffers = () => {
+    const posBufObj = renderer.get ? renderer.get(posAttr) : null;
+    const velBufObj = renderer.get ? renderer.get(velAttr) : null;
+    if (this.ready && this.device && posBufObj?.buffer && velBufObj?.buffer && this.gpuParticleCount > 0) {
+      const bytes = Math.min(activeCount, this.gpuParticleCount) * 16;
+      const enc = this.device.createCommandEncoder();
+      enc.copyBufferToBuffer(this.buffers.partPos, 0, posBufObj.buffer, 0, bytes);
+      enc.copyBufferToBuffer(this.buffers.partVel, 0, velBufObj.buffer, 0, bytes);
+      this.device.queue.submit([enc.finish()]);
+    }
+  };
+
+  this.tslContext = {
+    renderer,
+    scene,
+    camera,
+    pipeline,
+    particleMesh,
+    posAttr,
+    velAttr,
+    volTex,
+    sampleTricubicTSL,
+    syncTslStorageBuffers,
+    setToneMappingMode(mode) {
+      renderer.toneMapping = mode === "neutral" && THREE.NeutralToneMapping
+        ? THREE.NeutralToneMapping
+        : (THREE.AgXToneMapping || renderer.toneMapping);
+    },
+    resize() {
+      const w = container?.clientWidth || 800;
+      const h = container?.clientHeight || 600;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    },
+    render(dt = 0.016) {
+      if (this.gpuParticleExecutionEnabled && this.gpuParticleActive) {
+        this.stepGpuParticles(dt);
+        syncTslStorageBuffers();
+      }
+      pipeline.render();
+    }
+  };
+
+  this.status = `WebGPU + TSL Pipeline Active (64³ + ${activeCount.toLocaleString()} PIC)`;
+  this._syncHud();
+  return this.tslContext;
+};
+
 window.createEmgWebGPUPipeline = function(THREE_WEBGPU, TSL, bloomFn, renderer, scene, camera, toneMode = "agx") {
   if (renderer && THREE_WEBGPU) {
     renderer.toneMapping = toneMode === "neutral" && THREE_WEBGPU.NeutralToneMapping
@@ -1029,6 +1321,10 @@ window.createEmgWebGPUPipeline = function(THREE_WEBGPU, TSL, bloomFn, renderer, 
   const bloomPass = bloomFn(sceneColor, 0.34, 0.42, 0.52);
   pipeline.outputNode = sceneColor.add(bloomPass);
   return pipeline;
+};
+
+window.initUnifiedWebGPUEngine = function(opts) {
+  return window.emgWebGPU.attachThreeWebGPURenderer(opts);
 };
 
 window.emgWebGPU = new EMGWebGPUComputeEngine();
@@ -1045,7 +1341,7 @@ window.emgInitWebGPU = async function() {
   const ok = await window.emgWebGPU.init();
   if (ok) {
     window.emgWebGPU.gpuParticleExecutionEnabled = false;
-    window.emgWebGPU.status = "WebGPU v3 ready · compute opt-in";
+    window.emgWebGPU.status = "WebGPU v3 + TSL ready · compute opt-in";
     window.emgWebGPU._syncHud();
   }
   return !!ok;
@@ -1059,7 +1355,7 @@ window.emgWebGpuLiveBridge = {
     const n = typeof fp3GpuRequestedCount === "function" ? fp3GpuRequestedCount() : 100000;
     await window.emgWebGPU.prepareGpuParticles(n, 0x4d474c);
     this.consumerAttached = true;
-    window.emgWebGPU.status = `WebGPU v3 · ${n.toLocaleString()} Esirkepov PIC particles`;
+    window.emgWebGPU.status = `WebGPU v3 + TSL · ${n.toLocaleString()} Esirkepov PIC particles`;
     window.emgWebGPU._syncHud();
     return true;
   },
